@@ -133,6 +133,64 @@ class TestHybridProjection(unittest.TestCase):
             bad=copy.deepcopy(r);mutate(bad)
             self.assertIsNone(h.bnp_model(bad,BASE))
 
+    def test_bnp_dated_issuer_conflict_matches_source_decisions(self):
+        from comdirect_fields import source_decisions
+        from handset_contract_model import prepare
+        r = self.bnp()
+        r['metadata'].update(termsDated=True)
+        fields = r['comdirectFieldsBackup']
+        fields.update(state='conflict', conflicts=['ko', 'strike'])
+        for key in ('ko', 'strike'):
+            r['conditions'][key].update(source=r['sourceUrl'],
+                sourceField='dated-terms-row', sourceTimeRaw='15.10.2026',
+                reviewedAt=at(2))
+            fields['observations'][key] = dict(
+                value=r['metadata'][key]-.4, conditionVerified=False)
+        source_decisions(r, fields, ISIN, BASE)
+        self.assertEqual(fields['unresolvedConflicts'], [])
+        self.assertEqual({v['state'] for v in fields['sourceDecisions'].values()},
+                         {'dated-issuer-selected'})
+        before = copy.deepcopy(r)
+        model = h.bnp_model(r, BASE)
+        self.assertIsNotNone(model)
+        self.assertEqual((model['ko'], model['strike']),
+                         (r['metadata']['ko'], r['metadata']['strike']))
+        with patch.object(h, 'apply', side_effect=AssertionError('No price generation')):
+            prepared = prepare(r, BASE)
+        self.assertTrue(prepared['productModel']['researchOnly'])
+        self.assertEqual(prepared['eligible'], before['eligible'])
+        self.assertEqual(r, before)
+        self.assertEqual(fields['conflicts'], ['ko', 'strike'])
+
+        # A projected decision is not sufficient: original dates, source,
+        # identity, values and absence of time on the portal must still agree.
+        for mutate in (
+            lambda x: x['metadata'].update(termsDated=False),
+            lambda x: x['conditions']['ko'].update(dateText='14.10.2026'),
+            lambda x: x['conditions']['ko'].update(sourceTimeRaw='14.10.2026'),
+            lambda x: x['conditions']['ko'].update(sourceField='other'),
+            lambda x: x['conditions']['ko'].update(reviewedAt=at(9*3600)),
+            lambda x: x['conditions']['strike'].update(value=1),
+            lambda x: x['conditions']['strike'].update(revoked=True),
+            lambda x: x['conditions']['ko'].update(source='https://example.invalid/'),
+            lambda x: x['comdirectFieldsBackup']['observations']['ko'].update(dateText='15.10.2026'),
+            lambda x: x['comdirectFieldsBackup']['observations']['ko'].update(conditionVerified=True),
+            lambda x: x['comdirectFieldsBackup']['observations']['ko'].update(value=2),
+            lambda x: x['comdirectFieldsBackup']['observations']['ratio'].update(value=.2),
+            lambda x: x['comdirectFieldsBackup'].update(inactive=True),
+            lambda x: x['comdirectFieldsBackup'].update(conflicts=['ko', 'strike', 'ratio']),
+            lambda x: x['comdirectFieldsBackup'].update(unresolvedConflicts=['ko']),
+            lambda x: x['comdirectFieldsBackup'].pop('sourceDecisions'),
+            lambda x: x['comdirectFieldsBackup']['sourceDecisions']['ko'].update(primaryValue=1),
+            lambda x: x['comdirectFieldsBackup'].update(isin='wrong'),
+            lambda x: x.update(sourceDisabled=True),
+            lambda x: x['metadata'].update(status=2),
+        ):
+            bad = copy.deepcopy(before)
+            mutate(bad)
+            self.assertIsNone(h.bnp_model(bad, BASE))
+        self.assertIsNone(h.bnp_model(before, BASE+dt.timedelta(days=1)))
+
     def test_bnp_original_warms_anchor_then_stale_uses_model_and_recovers(self):
         r=self.bnp();s,fx=inputs()
         direct=h.apply(r,BASE,s,fx)
