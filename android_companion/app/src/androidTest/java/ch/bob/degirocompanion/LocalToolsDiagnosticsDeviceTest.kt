@@ -32,8 +32,8 @@ class LocalToolsDiagnosticsDeviceTest {
                 val probe = activity.findViewById<Button>(R.id.bob_tools_probe)
                 val probeState = activity.findViewById<TextView>(R.id.bob_tools_probe_status)
                 val controls = LocalAutomationToolsActivity.actionIds
-                assertEquals(13, controls.size)
-                assertEquals(13, controls.distinct().size)
+                assertEquals(14, controls.size)
+                assertEquals(14, controls.distinct().size)
                 for (id in controls) {
                     val control = activity.findViewById<Button>(id)
                     assertNotNull(control)
@@ -44,7 +44,7 @@ class LocalToolsDiagnosticsDeviceTest {
                 val refresh = activity.findViewById<Button>(R.id.bob_tools_refresh)
                 assertTrue(refresh.performClick())
                 val surface = activity.findViewById<TextView>(R.id.bob_tools_selfcheck)
-                assertTrue(surface.text.toString().contains("lokale Bedienelemente 13/13"))
+                assertTrue(surface.text.toString().contains("lokale Bedienelemente 14/14"))
                 assertTrue(probe.isEnabled)
                 assertTrue(probe.hasOnClickListeners())
                 assertTrue(probeState.text.toString().contains("noch kein Ereignis"))
@@ -89,4 +89,48 @@ class LocalToolsDiagnosticsDeviceTest {
         }
     }
 
+
+    @Test fun workshopRunsOnlyOwnFixtureAndPersistsBuildSpecificResult() {
+        val context = InstrumentationRegistry.getInstrumentation().targetContext
+        val preferences = context.getSharedPreferences("bob_local_workshop_v1", 0)
+        assertTrue(preferences.edit().clear().commit())
+        try {
+            ActivityScenario.launch(LocalAutomationToolsActivity::class.java).use { scenario ->
+                val instrumentation = InstrumentationRegistry.getInstrumentation()
+                instrumentation.waitForIdleSync()
+                var ready = false
+                repeat(12) {
+                    if (!ready) {
+                        scenario.onActivity { activity ->
+                            ready = LocalWorkshopStore.read(activity)?.build == LocalToolsDiagnostics.build(activity)
+                        }
+                        if (!ready) Thread.sleep(250)
+                    }
+                }
+                assertTrue("Automatic workshop result must be persisted", ready)
+                scenario.onActivity { activity ->
+                    val probe = activity.findViewById<TextView>(R.id.bob_tools_probe_status)
+                    assertTrue(probe.text.toString().contains("noch kein Ereignis"))
+                    val fixture = LocalWorkshopFixture.exercise(activity)
+                    assertTrue(fixture.text && fixture.click && fixture.sequence)
+                    val result = LocalWorkshopStore.read(activity) ?: error("Missing workshop receipt")
+                    assertEquals(LocalToolsDiagnostics.build(activity), result.build)
+                    assertEquals(LocalWorkshopPolicy.Check.values().size, result.passedCount)
+                    for (check in listOf(LocalWorkshopPolicy.Check.FIXTURE_TEXT,
+                        LocalWorkshopPolicy.Check.FIXTURE_CLICK, LocalWorkshopPolicy.Check.FIXTURE_SEQUENCE,
+                        LocalWorkshopPolicy.Check.REPORT_CODEC, LocalWorkshopPolicy.Check.POLICY)) {
+                        assertTrue(check.name, result.passed(check))
+                    }
+                    assertTrue(LocalWorkshopPolicy.report(result, true).contains(LocalWorkshopPolicy.FORMAT))
+                    assertNull(LocalWorkshopPolicy.forBuild(result, result.build + 1))
+                    val button = activity.findViewById<Button>(R.id.bob_tools_workshop)
+                    assertTrue(button.performClick())
+                    assertEquals(LocalWorkshopPolicy.Reason.MANUAL, LocalWorkshopStore.read(activity)?.reason)
+                    assertTrue(probe.text.toString().contains("noch kein Ereignis"))
+                }
+            }
+        } finally {
+            assertTrue(preferences.edit().clear().commit())
+        }
+    }
 }

@@ -23,8 +23,39 @@ Bob Handy → Entwickler → Android-Werkzeuge. Kein Appium-Server, Android-Debu
 
 - Drei fest definierte Apps: Paketstatus beim Öffnen, Zurückkehren und alle 15 Sekunden ausschliesslich bei geöffneter/aktiver Werkzeugansicht. Keine Hintergrundüberwachung. Status "unbekannt" bleibt offen. Keine fremden Dienste werden aktiviert oder gesteuert.
 - Automatische Erstprüfung beim ersten Vordergrundstart jedes installierten Builds. Unsichere Erstprüfungen werden bei der nächsten Vordergrund-Statuslesung (in der offenen Ansicht alle 15 Sekunden) erneut bewertet; bei erfolgreicher Wiederholung wird BUILD_CHECK_RECOVERED einmal protokolliert. Separater Zeitstempel, Build und Vollständigkeit; das ist kein Nachweis einer erfolgreich bedienten Fremd-App.
-- Analyse ausschliesslich des privaten View-Hierarchie-Wurzelelements der Bob-Werkzeugansicht, begrenzt auf 256 Elemente und Tiefe 16. 20 eindeutige IDs, darunter 13 feste Bedienelemente. Struktur OK erfordert alle 13 mit Beschriftung, aktiviertem Button und vorhandenem Listener, ohne zusätzliche anklickbare Elemente. Angezeigt werden auch im Ausschnitt sichtbare Elemente. Das ist kein Nachweis für die Ausführung der externen Aktionen. Es werden keine Texte oder Screenshots gesammelt. Keine Analyse einer Fremd-App.
+- Analyse ausschliesslich des privaten View-Hierarchie-Wurzelelements der Bob-Werkzeugansicht, begrenzt auf 256 Elemente und Tiefe 16. 21 eindeutige IDs, darunter 14 feste Bedienelemente. Struktur OK erfordert alle 14 mit Beschriftung, aktiviertem Button und vorhandenem Listener, ohne zusätzliche anklickbare Elemente. Angezeigt werden auch im Ausschnitt sichtbare Elemente. Das ist kein Nachweis für die Ausführung der externen Aktionen. Es werden keine Texte oder Screenshots gesammelt. Keine Analyse einer Fremd-App.
 - Automatische Strukturprüfung; die manuelle harmlose Bedienprobe bestätigt, dass ein Ereignis in Bob angekommen ist. Kein programmgesteuerter Klick in der produktiven App. Die Quelle eines empfangenen Ereignisses kann nicht zuverlässig bestimmt werden. Installiert/aktiviert bedeutet nicht erfolgreich ausgeführte Automate- oder AutoInput-Abläufe.
 - Privates, begrenztes lokales Protokoll (24 feste Ereigniscodes, Build, Zeit). Keine willkürlichen Fehlermeldungen, Konto- oder Orderdaten. Statuswechsel werden protokolliert, nicht jeder Prüfintervall.
 - Zusammenfassenden Bericht anzeigen oder auf ausdrücklichen Druck per Android-Teilen-Dialog an ein selbst gewähltes Ziel übergeben. Kein automatischer Upload, keine neuen Berechtigungen, keine neue Serveranbindung. Der Bericht ist lokaler Befund und kein authentifizierter Fernnachweis.
 - CI: reine Status-/Protokoll-Unit-Tests und echte Android-Instrumentierung der lokalen Bob-Ansicht; nur die harmlosen Bob-Knöpfe für Statusaktualisierung und Bedienprobe werden im Instrumentierungstest ausgelöst. Fremd-App- oder Link-Starts sind ausgeschlossen. Keine DEGIRO-Interaktion; die Originalsignatur bleibt der bestehenden Stable-Release-Pipeline vorbehalten.
+
+## Erweiterung: lokale Bob-Testwerkstatt
+
+Die Taste **Bob-Testwerkstatt prüfen** führt einen sofortigen Test durch. Automatisch läuft
+die Werkstatt beim Öffnen der eigenen Ansicht und danach frühestens alle 60 Sekunden,
+solange die Activity aktiv und angehängt ist. Der vorhandene 15-Sekunden-Statusabruf
+bleibt erhalten. Kein Alarm, kein Worker, kein Dienst und keine Abfrage im Hintergrund.
+Ein bei der nächsten Öffnung erkannter anderer Build löst eine neue Prüfung aus; ein
+Ergebnis eines alten Builds gilt nicht als Abnahme des neuen Builds.
+
+Der zehnteilige Nachweis umfasst die reale Struktur der eigenen Ansicht, feste Buttons,
+Build und Statusfelder, lokale Journal-Lesbarkeit sowie synthetische Formulareingabe,
+Listener und Rücksetzung in getrennten, nicht sichtbaren Android-Widgets. Die Werkstatt
+betätigt **nicht** die produktive Bob-Bedienprobe, die externen Tool-Schaltflächen oder
+andere Apps. Sie erhöht den echten Ereigniszähler nicht. Der feste Testwert ist
+BOB-TEST-417 und enthält keine persönlichen Informationen. Der Bericht kennzeichnet
+synthetische Tests ausdrücklich.
+
+Bei einem fehlerhaften Durchlauf wird höchstens einmal frisch geprüft. PASS, FAIL und
+RECOVERED unterscheiden Erfolg, fortbestehenden Fehler und Erfolg nach Fehler; die
+betroffenen Prüfungen und Versuche sind sichtbar. Ein einziges begrenztes Ergebnis wird
+privat und buildbezogen gespeichert; ein Speicherfehler wird angezeigt. Der bestehende
+Diagnosebericht enthält zusätzlich BOB-LOKALTEST/1; der Nutzer kann ihn anzeigen und
+persönlich über Android teilen oder in den bestehenden Chat kopieren. Es gibt keine
+automatische Übertragung oder behauptete Empfangsbestätigung von Bob Owner.
+
+Automate und AutoInput werden weiterhin ausschließlich extern, manuell gestartet und
+separat auf der harmlosen eigenen Prüftaste geprüft. Ein PASS der Werkstatt ist kein
+Nachweis eines externen Klicks, einer fremden App, eines Kontos oder eines Brokers.
+Keine neuen Android-Berechtigungen, keine Bildschirmaufnahme, keine Hintergrundüberwachung,
+keine Änderung von Handelsfunktionen und keine Netzwerkübermittlung.

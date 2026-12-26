@@ -20,4 +20,5 @@
     <item type="id" name="bob_tools_accessibility" />
     <item type="id" name="bob_tools_appium_docs" />
     <item type="id" name="bob_tools_back" />
+    <item type="id" name="bob_tools_workshop" />
 </resources>
