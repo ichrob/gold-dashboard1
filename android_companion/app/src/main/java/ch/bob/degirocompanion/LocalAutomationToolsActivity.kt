@@ -8,6 +8,7 @@ import android.net.Uri
 import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
+import android.os.SystemClock
 import android.provider.Settings
 import android.view.View
 import android.view.ViewGroup
@@ -28,6 +29,7 @@ class LocalAutomationToolsActivity : Activity() {
         // Fixed controls on this single Bob-owned screen. No external windows inspected.
         internal val actionIds = listOf(
             R.id.bob_tools_refresh, R.id.bob_tools_probe, R.id.bob_tools_report, R.id.bob_tools_share,
+            R.id.bob_tools_workshop,
             R.id.bob_tools_automate_open, R.id.bob_tools_automate_store,
             R.id.bob_tools_autoinput_open, R.id.bob_tools_autoinput_store,
             R.id.bob_tools_voiceaccess_open, R.id.bob_tools_voiceaccess_store,
@@ -42,6 +44,10 @@ class LocalAutomationToolsActivity : Activity() {
     private lateinit var probeView: TextView
     private lateinit var updateView: TextView
     private lateinit var observationView: TextView
+    private lateinit var workshopView: TextView
+    private var workshopResult: LocalWorkshopPolicy.Result? = null
+    private var workshopPersisted = false
+    private var workshopLastElapsed: Long? = null
     private var observation: LocalToolsDiagnostics.Snapshot? = null
     private var surface: Surface? = null
     private var lastLoggedSurface = SurfaceState.PENDING
@@ -62,6 +68,7 @@ class LocalAutomationToolsActivity : Activity() {
         override fun run() {
             if (!resumed) return
             refreshStatus()
+            maybeRunWorkshop()
             if (resumed) handler.postDelayed(this, LocalToolsDiagnosticsPolicy.POLL_MS)
         }
     }
@@ -125,6 +132,13 @@ class LocalAutomationToolsActivity : Activity() {
                 record(Event.REPORT_FAILED)
             }
         }
+        workshopView = label("Lokale Testwerkstatt: ausstehend")
+        button(R.id.bob_tools_workshop, "Bob-Testwerkstatt prüfen") {
+            refreshStatus()
+            maybeRunWorkshop(manual = true)
+            AlertDialog.Builder(this).setTitle("Bob-Testwerkstatt")
+                .setMessage(workshopReport()).setPositiveButton("Schliessen", null).show()
+        }
         label("Installierte Werkzeuge", 20f)
         for (tool in tools) {
             label(tool.label, 20f)
@@ -161,7 +175,7 @@ class LocalAutomationToolsActivity : Activity() {
         resumed = true
         refreshStatus()
         // The first actual hierarchy check must wait for attachment.
-        column.post { if (resumed) scanOwnContent() }
+        column.post { if (resumed) { scanOwnContent(); maybeRunWorkshop() } }
         handler.removeCallbacks(poll)
         handler.postDelayed(poll, LocalToolsDiagnosticsPolicy.POLL_MS)
     }
@@ -281,6 +295,74 @@ class LocalAutomationToolsActivity : Activity() {
         return stored
     }
 
+    /** Fixed fixture tests while the own view is resumed and attached.
+     * The fixture is detached: no production probe event and no external input. */
+    private fun maybeRunWorkshop(manual: Boolean = false) {
+        if (!resumed || !column.isAttachedToWindow) return
+        val read = observation ?: return
+        val build = read.build ?: return
+        if (surface == null) return
+        val nowElapsed = SystemClock.elapsedRealtime()
+        if (!manual && !LocalWorkshopPolicy.due(workshopLastElapsed, nowElapsed)) return
+        val saved = LocalWorkshopStore.read(this)
+        val reason = when {
+            manual -> LocalWorkshopPolicy.Reason.MANUAL
+            saved != null && saved.build != build -> LocalWorkshopPolicy.Reason.NEW_BUILD
+            saved == null || workshopLastElapsed == null -> LocalWorkshopPolicy.Reason.FIRST_VIEW
+            else -> LocalWorkshopPolicy.Reason.PERIODIC
+        }
+        workshopLastElapsed = nowElapsed
+        val result = LocalWorkshopPolicy.run(build, System.currentTimeMillis(), reason) {
+            // Fresh independent capture on the bounded retry. No external service invocation.
+            scanOwnContent()
+            val fresh = LocalToolsDiagnostics.snapshot(this)
+            LocalToolsDiagnostics.checkAfterUpdate(this, fresh)
+            val checked = LocalToolsDiagnostics.lastBuildCheck(this)
+            val state = surface
+            val fixture = LocalWorkshopFixture.exercise(this)
+            val journal = LocalToolsDiagnostics.journal(this)
+            val testRecord = LocalWorkshopPolicy.Result(build, 1L, reason,
+                LocalWorkshopPolicy.ALL_MASK, LocalWorkshopPolicy.ALL_MASK, 1)
+            val encoded = LocalWorkshopPolicy.encode(testRecord)
+            val policyOk = !LocalWorkshopPolicy.due(0L, LocalWorkshopPolicy.INTERVAL_MS - 1) &&
+                LocalWorkshopPolicy.due(0L, LocalWorkshopPolicy.INTERVAL_MS) &&
+                LocalWorkshopPolicy.forBuild(testRecord, build + 1) == null &&
+                LocalWorkshopPolicy.decode("invalid") == null
+            buildSet {
+                if (fresh.build == build && checked != null && checked.build == build && checked.complete)
+                    add(LocalWorkshopPolicy.Check.BUILD)
+                if (fresh.states.keys == tools.map { it.key }.toSet() && fresh.complete)
+                    add(LocalWorkshopPolicy.Check.STATUS)
+                if (state?.state == SurfaceState.OK) add(LocalWorkshopPolicy.Check.SURFACE)
+                if (state != null && state.validActions == actionIds.size &&
+                    state.clickable == actionIds.size && state.unlabelledClickable == 0)
+                    add(LocalWorkshopPolicy.Check.CONTROLS)
+                if (fixture.text) add(LocalWorkshopPolicy.Check.FIXTURE_TEXT)
+                if (fixture.click) add(LocalWorkshopPolicy.Check.FIXTURE_CLICK)
+                if (fixture.sequence) add(LocalWorkshopPolicy.Check.FIXTURE_SEQUENCE)
+                if (logHealthy && journal != null && journal.isNotEmpty() &&
+                    journal.size <= LocalToolsDiagnosticsPolicy.MAX_EVENTS)
+                    add(LocalWorkshopPolicy.Check.JOURNAL)
+                if (LocalWorkshopPolicy.decode(encoded) == testRecord)
+                    add(LocalWorkshopPolicy.Check.REPORT_CODEC)
+                if (policyOk) add(LocalWorkshopPolicy.Check.POLICY)
+            }
+        }
+        workshopResult = result
+        workshopPersisted = LocalWorkshopStore.save(this, result)
+        workshopView.text = "Lokale Testwerkstatt: " +
+            (if (workshopPersisted) result.status else "SPEICHERFEHLER") + " · " +
+            result.passedCount + "/" + LocalWorkshopPolicy.Check.values().size +
+            " · Versuche " + result.attempts + " · " + LocalToolsDiagnostics.utc(result.at) +
+            (if (workshopPersisted) " · lokal gespeichert" else " · Speicherung nicht nachgewiesen") +
+            "\nAutomatisch alle 60 s nur in geöffneter Ansicht."
+    }
+
+    private fun workshopReport(): String {
+        val current = LocalWorkshopPolicy.forBuild(workshopResult, observation?.build)
+        return LocalWorkshopPolicy.report(current, workshopPersisted && current != null)
+    }
+
     private fun report(): String = buildString {
         val read = observation
         val checked = LocalToolsDiagnostics.lastBuildCheck(this@LocalAutomationToolsActivity)
@@ -305,6 +387,7 @@ class LocalAutomationToolsActivity : Activity() {
         events?.forEach { e ->
             appendLine(LocalToolsDiagnostics.utc(e.at) + " · Build " + e.build + " · " + e.event.name)
         }
+        appendLine(workshopReport())
         appendLine("Keine Brokersteuerung, Kontodaten, Screenshots oder automatische Fremdaufträge.")
     }
 
