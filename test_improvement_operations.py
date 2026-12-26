@@ -151,12 +151,55 @@ class CommitTelemetryTests(unittest.TestCase):
     def test_failed_commit_never_reports_persisted_success(self):
         import push_server
         from contextlib import contextmanager
-        conn=Mock();conn.commit.side_effect=RuntimeError('commit failed')
+        conn = Mock()
+        conn.commit.side_effect = RuntimeError('commit failed')
+
         @contextmanager
-        def database():yield conn
-        with patch('closed_market_policy.closed_seconds', return_value=0), patch.object(push_server.improvement_tracker,'archive_review',return_value={'persisted':True}),patch('builtins.print') as emit:
-            with self.assertRaises(RuntimeError):push_server.run_improvement_review_once(database)
+        def database():
+            yield conn
+
+        with patch('closed_market_policy.closed_seconds', return_value=0), \
+             patch('memory_watch.background_report_pressure', return_value=False), \
+             patch.object(push_server.improvement_tracker, 'archive_review',
+                          return_value={'persisted': True}) as archive, \
+             patch.object(push_server, 'print', create=True) as emit:
+            with self.assertRaisesRegex(RuntimeError, '^commit failed$'):
+                push_server.run_improvement_review_once(database)
+            archive.assert_called_once()
+            conn.commit.assert_called_once_with()
             emit.assert_not_called()
+
+    def test_successful_commit_reports_persisted_status_only_after_commit(self):
+        import push_server
+        from contextlib import contextmanager
+        conn = Mock()
+        committed = False
+        status = {'persisted': True}
+
+        def commit():
+            nonlocal committed
+            committed = True
+
+        conn.commit.side_effect = commit
+
+        @contextmanager
+        def database():
+            yield conn
+
+        def check_emit(message, **kwargs):
+            self.assertTrue(committed)
+            self.assertTrue(message.startswith('BOB_IMPROVEMENT_STATUS '))
+            self.assertEqual(json.loads(message.removeprefix('BOB_IMPROVEMENT_STATUS ')), status)
+            self.assertEqual(kwargs, {'flush': True})
+
+        with patch('closed_market_policy.closed_seconds', return_value=0), \
+             patch('memory_watch.background_report_pressure', return_value=False), \
+             patch.object(push_server.improvement_tracker, 'archive_review', return_value=status) as archive, \
+             patch.object(push_server, 'print', create=True, side_effect=check_emit) as emit:
+            self.assertEqual(push_server.run_improvement_review_once(database), status)
+            archive.assert_called_once()
+            conn.commit.assert_called_once_with()
+            emit.assert_called_once_with('BOB_IMPROVEMENT_STATUS '+json.dumps(status, allow_nan=False), flush=True)
 
 
 class WeekendReviewTests(unittest.TestCase):
