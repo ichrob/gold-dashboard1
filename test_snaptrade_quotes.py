@@ -205,3 +205,63 @@ class HoldingSourceRecoveryTests(unittest.TestCase):
         self.assertEqual(result['code'],'STALE_BID_ONLY')
         self.assertFalse(result['current'])
         self.assertFalse(result['tradeApproved'])
+
+class SecondaryCoverageTests(unittest.TestCase):
+    def setUp(self):
+        self.html=Path('test_fixtures/comdirect_sg_quote.html').read_text()
+        self.now=datetime.fromisoformat('2026-10-13T19:59:12+00:00')
+        self.primary=dict(identityVerified=True,isin=SG_ISIN,currency='EUR',kind='issuer-chart',ended=False)
+
+    def parse(self,html,**changes):
+        return q.parse_comdirect(html,SG_ISIN,'EUR','Société Générale',self.now,dict(self.primary,**changes))
+
+    def test_separate_currency_proof(self):
+        other=self.html.replace('Währung EUR','Währung USD')
+        with self.assertRaisesRegex(ValueError,'currency'):
+            self.parse('Aktuell 10 EUR '+other)
+        row=other.replace('<td data-label="Geld">','<td data-label="Währung">EUR</td><td data-label="Geld">')
+        self.assertTrue(self.parse(row)['current'])
+        for change in [dict(isin=ISIN),dict(currency='USD'),dict(ended=True),dict(identityVerified=False)]:
+            with self.assertRaisesRegex(ValueError,'currency'):
+                self.parse(row,**change)
+        for bad in [row.replace('>EUR<','>USD<'),self.html.replace('5,44</td>','5,44 USD</td>'),
+                    row.replace('LT Societe Generale','LT BNP Paribas'),row+row]:
+            with self.assertRaises(ValueError):
+                self.parse(bad)
+
+    def test_dated_single_cannot_make_pair(self):
+        single=self.parse(self.html.replace('5,44</td>','--</td>'))
+        self.assertTrue(single['bidFresh'])
+        self.assertIsNone(single['askAt'])
+        self.assertIsNone(single['ask'])
+        self.assertFalse(single['current'])
+        self.assertFalse(single['tradeApproved'])
+        self.assertEqual(q.freshness(single,self.now+timedelta(seconds=100))['code'],'STALE_BID_ONLY')
+
+    def test_id_errors_are_distinct(self):
+        for a,bad,why in [('WKN:','X:','header'),('ISIN '+SG_ISIN,'ISIN '+ISIN,'terms'),
+                          ('Société Générale','Other','issuer')]:
+            with self.assertRaisesRegex(ValueError,why):
+                self.parse(self.html.replace(a,bad))
+
+    def test_independent_monitors_share_one_read_per_tick(self):
+        old=copy.deepcopy(b._STATE)
+        try:
+            p=dict(isin=SG_ISIN,currency='EUR')
+            rows=[p,dict(p,csvLinkConflict=True)]
+            b._STATE.update(snapshot={'accounts':[{'positions':[r]} for r in rows]})
+            calls=[]
+            def get(_):
+                calls.append(1)
+                at=datetime.now(timezone.utc).isoformat()
+                return dict(isin=SG_ISIN,currency='EUR',identityVerified=True,bid='1',ask='2',
+                    bidAt=at,askAt=at if len(calls)==2 else None)
+            for i in range(3):
+                b.observation_tick(get)
+                watches=[r['issuerObservation']['holdingWatch'] for r in rows]
+                self.assertEqual([w['missingRuns'] for w in watches],[[1,1],[0,2],[1,3]][i])
+                self.assertEqual(bool(watches[0]['lastPairAt']),i>0)
+                self.assertIsNone(watches[1]['lastPairAt'])
+            self.assertEqual(len(calls),3)
+        finally:
+            b._STATE.clear();b._STATE.update(old)

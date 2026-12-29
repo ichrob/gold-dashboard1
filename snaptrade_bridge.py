@@ -981,7 +981,22 @@ def observation_tick(observe=None):
             for p in a['positions']:
                 q = observations.get((p.get('isin'),p.get('currency')))
                 if q is not None:
-                    p['issuerObservation'] = q
+                    # Per holding, never pool monitoring history across accounts.
+                    previous = p.get('issuerObservation') or {}
+                    if (previous.get('isin')!=p.get('isin')
+                            or previous.get('currency')!=p.get('currency')):
+                        previous = {}
+                    watch = previous.get('holdingWatch') or {}
+                    if p.get('csvLinkConflict'):
+                        q=dict(isin=p.get('isin'),currency=p.get('currency'),observedAt=utcnow(),
+                               identityVerified=False,code='IDENTITY_CONFLICT',current=False)
+                    valid = bool(q.get('current'))
+                    p['issuerObservation'] = dict(q,holdingWatch={
+                        'checkedAt':utcnow(),
+                        'missingRuns':0 if valid else min(9999,watch.get('missingRuns',0)+1),
+                        'lastPairAt':min(holding_quotes.stamp(q['bidAt']),holding_quotes.stamp(q['askAt']))
+                            if valid else (None if p.get('csvLinkConflict') else watch.get('lastPairAt')),
+                        'readOnly':True})
 
 
 def _quote_loop():
