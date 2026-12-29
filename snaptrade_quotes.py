@@ -72,6 +72,13 @@ def freshness(observation, now=None):
         q['code'] = 'ENDED'
     elif q.get('identityVerified'):
         q['code'] = 'CURRENT' if q['current'] else 'ONE_SIDED' if q['bidFresh'] or q['askFresh'] else 'STALE_OR_UNDATED'
+    if q.get('code') == 'STALE_OR_UNDATED':
+        if q.get('kind') == 'issuer-chart' and q.get('bid') is None and q.get('ask') is None:
+            q['code'] = 'EMPTY_CHART'
+        elif q.get('bid') and not q.get('ask'):
+            q['code'] = 'STALE_BID_ONLY'
+        elif q.get('ask') and not q.get('bid'):
+            q['code'] = 'STALE_ASK_ONLY'
     q['tradeApproved'] = False
     q['isDegiroQuote'] = False
     return q
@@ -231,6 +238,13 @@ def secondary(position, primary):
         if value['current']:
             return value
         primary['secondaryState'] = value['code']
+    except (ValueError, KeyError) as exc:
+        primary['secondaryState'] = {
+            'Secondary identity mismatch':'IDENTITY_MISMATCH',
+            'Missing quote side':'MISSING_SIDE',
+            'Missing or ambiguous issuer row':'NO_UNIQUE_ROW',
+            'Missing or ambiguous quote time':'NO_QUOTE_TIME',
+        }.get(str(exc),'UNAVAILABLE_OR_INVALID')
     except Exception:
         primary['secondaryState'] = 'UNAVAILABLE_OR_INVALID'
     return _retain_pair(position,primary)
@@ -263,9 +277,21 @@ def get_observation(position, get=read_json):
                     _IDENTITIES[(isin,currency)] = (time.monotonic(), product)
             # Revalidate the chart once per existing observation slot. Only the
             # issuer's Date field can establish freshness.
-            points = get(SG+'EmcWebApi/api/Prices/Live?productId='+str(product['Id'])
-                         +'&_='+str(int(time.time()//30)*30000))
-            return secondary(position,parse_sg(product, points, isin, currency))
+            previous = position.get('issuerObservation') or {}
+            # Switch request form in the next normal slot only. No retries,
+            # no transfer of prices between responses or instruments.
+            same = (previous.get('isin') == isin and previous.get('currency') == currency
+                    and previous.get('kind') == 'issuer-chart')
+            canonical = same and (previous.get('code') == 'EMPTY_CHART'
+                                  or previous.get('canonicalChart') is True and previous.get('current') is True)
+            if same and previous.get('canonicalChart') and previous.get('code') == 'EMPTY_CHART':
+                canonical = False
+            url = SG+'EmcWebApi/api/Prices/Live?productId='+str(product['Id'])
+            if not canonical:
+                url += '&_='+str(int(time.time()//30)*30000)
+            result = parse_sg(product, get(url), isin, currency)
+            result['canonicalChart'] = canonical
+            return secondary(position,result)
     except Exception:
         q['code'] = 'SOURCE_UNAVAILABLE'
     return secondary(position,q)

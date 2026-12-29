@@ -171,3 +171,37 @@ class HoldingFreshnessRegressionTests(unittest.TestCase):
         result=q.parse_comdirect(html,SG_ISIN,'EUR','Société Générale',now)
         self.assertTrue(result['current'])
         self.assertIn('10:15:27',result['askAt'])
+
+class HoldingSourceRecoveryTests(unittest.TestCase):
+    def test_empty_chart_switches_next_slot_only_and_recovers(self):
+        calls=[]
+        pos=dict(isin=SG_ISIN,currency='EUR',name='SG Synthetic')
+        def get(url):
+            calls.append(url)
+            if 'Products/' in url:
+                return dict(Isin=SG_ISIN,Id=1,Currency='EUR',ExchangeCode='CBDE',Status=1)
+            if '&_=' in url:
+                return []
+            return [dict(Date=datetime.now(timezone.utc).isoformat(),Bid=1,Ask=2)]
+        with patch.dict(q._IDENTITIES,{},clear=True), patch.object(q,'secondary',side_effect=lambda p,v:v):
+            first=q.get_observation(pos,get)
+            self.assertEqual(first['code'],'EMPTY_CHART')
+            self.assertFalse(first['current'])
+            pos['issuerObservation']=first
+            second=q.get_observation(pos,get)
+            self.assertTrue(second['current'])
+            self.assertFalse(second['tradeApproved'])
+            self.assertEqual(len(calls),3)
+            self.assertTrue(calls[-1].endswith('?productId=1'))
+            pos['issuerObservation']=dict(first,canonicalChart=True)
+            self.assertFalse(q.get_observation(pos,get)['current'])
+            self.assertIn('&_=',calls[-1])
+            self.assertEqual(len(calls),4)
+
+    def test_stale_single_side_never_approves_a_pair(self):
+        data=snapshot()
+        data['result']['ask']=0
+        result=q.parse_bnp(data,ISIN,'EUR',NOW+timedelta(seconds=120))
+        self.assertEqual(result['code'],'STALE_BID_ONLY')
+        self.assertFalse(result['current'])
+        self.assertFalse(result['tradeApproved'])
