@@ -151,17 +151,30 @@ def parse_sg(product, points, isin, currency, now=None):
     return freshness(q, now)
 
 
-def parse_comdirect(html, isin, currency, issuer, now=None):
+def parse_comdirect(html, isin, currency, issuer, now=None, primary=None):
     """Separate holdings reader: never loosen the gold KO product parser."""
     from public_product_terms import plain
     now = now or datetime.now(timezone.utc)
     text = plain(html)
-    section = text.split('Stammdaten ',1)[-1].split('Kennzahlen ',1)[0]
-    if (currency!='EUR' or not re.search(r'WKN:\s*'+re.escape(isin[5:11])+r'\s+ISIN:\s*'+re.escape(isin)+r'\b',text)
-            or not re.search(r'ISIN\s+'+re.escape(isin)+r'\s+WKN\s+'+re.escape(isin[5:11])+r'\b',section)
-            or not re.search(r'Emittent\s+'+re.escape(issuer)+r'\s+Währung\s+EUR\b',section)):
+    if currency != 'EUR' or not valid_isin(isin) or not isin.startswith('DE000'):
         raise ValueError('Secondary identity mismatch')
+    wkn = isin[5:11]
+    header = re.findall(r'\bWKN:\s*([A-Z0-9]{6})\s+ISIN:\s*([A-Z0-9]{12})\b',text)
+    if set(header) != {(wkn,isin)}:
+        raise ValueError('Secondary header mismatch')
+    section = text.partition('Stammdaten ')[2].split('Kennzahlen ',1)[0].split(' Basiswert ',1)[0]
+    if set(re.findall(r'\bISIN\s+([A-Z0-9]{12})\s+WKN\s+([A-Z0-9]{6})\b',section)) != {(isin,wkn)}:
+        raise ValueError('Secondary terms mismatch')
+    labels = re.findall(r'\bEmittent\s+(.{1,70}?)\s+Währung\s+([A-Z]{3}|--)(?=\s|$)',section)
+    if len(labels)!=1 or labels[0][0]!=issuer:
+        raise ValueError('Secondary issuer mismatch')
     venue = {'Société Générale':'LT Societe Generale','BNP Paribas':'LT BNP Paribas'}[issuer]
+    # A USD underlying or a price at another venue cannot establish the
+    # currency of this LT row. Require explicit row evidence on mismatch.
+    direct = (primary or {})
+    exact = (direct.get('identityVerified') is True and direct.get('isin')==isin
+             and direct.get('currency')==currency and direct.get('ended') is False
+             and direct.get('kind')==('issuer-chart' if issuer=='Société Générale' else 'issuer-bid-ask'))
     found = []
     for row in re.findall(r'<tr\b[^>]*>(.*?)</tr>',html,re.S|re.I):
         cells = {}
@@ -172,23 +185,36 @@ def parse_comdirect(html, isin, currency, issuer, now=None):
         if cells.get('LiveTrading')!=venue:
             continue
         prices=[]
+        currencies=[]
         for side in ('Geld','Brief'):
             raw=cells.get(side,'')
-            if not re.fullmatch(r'Realtime Kurs (?:\d+|\d{1,3}(?:\.\d{3})+),\d{1,6}',raw):
+            if raw in ('Realtime Kurs--','Realtime Kurs --','--'):
+                prices.append(None)
+                continue
+            match=re.fullmatch(r'Realtime Kurs\s*((?:\d+|\d{1,3}(?:\.\d{3})+),\d{1,6})(?:\s*([A-Z]{3}))?',raw)
+            if not match:
                 raise ValueError('Missing quote side')
-            prices.append(Decimal(raw.removeprefix('Realtime Kurs ').replace('.','').replace(',','.')))
-        day, clock = cells['Datum'], cells['Zeit']
+            prices.append(Decimal(match[1].replace('.','').replace(',','.')))
+            currencies.append(match[2])
+        if not currencies:
+            raise ValueError('Missing quote side')
+        row_currency=cells.get('Währung')
+        if (row_currency not in (None,currency) or any(c not in (None,currency) for c in currencies)
+                or labels[0][1]!=currency and not (exact and (row_currency==currency or all(c==currency for c in currencies)))):
+            raise ValueError('Secondary currency mismatch')
+        day, clock = cells.get('Datum',''), cells.get('Zeit','')
         if not re.fullmatch(r'\d{2}\.\d{2}\.(?:\d{2}|\d{4})',day) or not re.fullmatch(r'\d{2}:\d{2}(?::\d{2})?',clock):
             raise ValueError('Missing or ambiguous quote time')
         fmt = ('%d.%m.%Y' if len(day)==10 else '%d.%m.%y') + (' %H:%M:%S' if len(clock)==8 else ' %H:%M')
         at=datetime.strptime(day+' '+clock,fmt)
         zone=ZoneInfo('Europe/Berlin')
-        if at.replace(tzinfo=zone,fold=0).utcoffset()!=at.replace(tzinfo=zone,fold=1).utcoffset() or not 0<prices[0]<=prices[1]:
+        if at.replace(tzinfo=zone,fold=0).utcoffset()!=at.replace(tzinfo=zone,fold=1).utcoffset() or any(x is not None and x<=0 for x in prices) or (all(prices) and prices[0]>prices[1]):
             raise ValueError('Ambiguous time or quote')
         found.append(dict(isin=isin,currency=currency,identityVerified=True,kind='secondary-issuer-row',
             source='comdirect · '+venue,sourceUrl=COMDIRECT+'inf/zertifikate/'+isin,
-            observedAt=now.isoformat(),bid=str(prices[0]),ask=str(prices[1]),
-            bidAt=at.replace(tzinfo=zone).isoformat(),askAt=at.replace(tzinfo=zone).isoformat(),ended=False))
+            observedAt=now.isoformat(),bid=str(prices[0]) if prices[0] else None,ask=str(prices[1]) if prices[1] else None,
+            bidAt=at.replace(tzinfo=zone).isoformat() if prices[0] else None,
+            askAt=at.replace(tzinfo=zone).isoformat() if prices[1] else None,ended=False))
     if len(found)!=1:
         raise ValueError('Missing or ambiguous issuer row')
     return freshness(found[0],now)
@@ -234,13 +260,19 @@ def secondary(position, primary):
             body=response.read(2000001)
         if len(body)>2000000:
             raise ValueError('Oversized secondary response')
-        value=parse_comdirect(body.decode('utf-8'),position['isin'],position['currency'],issuer)
+        value=parse_comdirect(body.decode('utf-8'),position['isin'],position['currency'],issuer,primary=primary)
         if value['current']:
             return value
         primary['secondaryState'] = value['code']
+        if value['code']=='ONE_SIDED':
+            primary['secondarySingle'] = {k:value[k] for k in ('bid','ask','bidAt','askAt','source','currency')}
     except (ValueError, KeyError) as exc:
         primary['secondaryState'] = {
             'Secondary identity mismatch':'IDENTITY_MISMATCH',
+            'Secondary header mismatch':'HEADER_MISMATCH',
+            'Secondary terms mismatch':'TERMS_MISMATCH',
+            'Secondary issuer mismatch':'ISSUER_MISMATCH',
+            'Secondary currency mismatch':'CURRENCY_MISMATCH',
             'Missing quote side':'MISSING_SIDE',
             'Missing or ambiguous issuer row':'NO_UNIQUE_ROW',
             'Missing or ambiguous quote time':'NO_QUOTE_TIME',
