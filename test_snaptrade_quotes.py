@@ -265,3 +265,47 @@ class SecondaryCoverageTests(unittest.TestCase):
             self.assertEqual(len(calls),3)
         finally:
             b._STATE.clear();b._STATE.update(old)
+
+class MonitorProjectionTests(unittest.TestCase):
+    def test_exact_venue_and_primary_required(self):
+        html=Path('test_fixtures/comdirect_sg_quote.html').read_text().replace('Währung EUR','Währung USD')
+        heading='Kursdaten Börse LT Societe Generale Geld 5,43 Brief 5,44 Aktuell 5,44 EUR '
+        html=html.replace('Stammdaten ',heading+'Stammdaten ')
+        now=datetime.fromisoformat('2026-10-13T19:59:10+00:00')
+        direct=dict(isin=SG_ISIN,kind='issuer-chart',currency='EUR',ended=False,identityVerified=True)
+        def parse(body,source):
+            return q.parse_comdirect(body,SG_ISIN,'EUR','Société Générale',now,source)
+        self.assertTrue(parse(html,direct)['current'])
+        for body,source in [(html,None),(html,dict(direct,currency='USD')),
+                (html.replace(heading,heading.replace('LT Societe Generale','Stuttgart')),direct),
+                (html.replace('5,44 EUR','5,44 USD'),direct),
+                (html.replace('5,44</td>','5,44 USD</td>'),direct)]:
+            with self.assertRaises(ValueError):
+                parse(body,source)
+
+    def test_monitor_sample_and_secondary_aging(self):
+        at=NOW.isoformat()
+        single=dict(bid='1',ask=None,bidAt=at,currency='EUR')
+        key=dict(isin=SG_ISIN,currency='EUR')
+        raw=dict(**key,identityVerified=False,secondaryState='ONE_SIDED',secondarySingle=single,
+                 holdingWatch=dict(checkedAt=at,missingRuns=4))
+        position=dict(**key,issuerObservation=q.freshness(raw,NOW))
+        snapshot=dict(fresh=True,snapshot={'accounts':[{'positions':[position]}]})
+        def report(rows,now=NOW):
+            return b.monitor_coverage(snapshot,rows,now)
+        self.assertIsNone(report(None)['activeInstrumentMatches'])
+        for product,active,want in [(key,True,1),(dict(key,isin=ISIN),True,0),
+                                    (dict(key,currency='CHF'),True,0),(key,False,0)]:
+            out=report(dict(status='observed',items=[dict(active=active,product=product)]))
+            self.assertEqual(out['activeInstrumentMatches'],want)
+            self.assertNotIn(SG_ISIN,str(out))
+            self.assertEqual(out['currentBidOnly'],1)
+            self.assertEqual(out['currentPairs'],0)
+            self.assertEqual(out['checkedWithin90s'],1)
+            self.assertEqual(out['threeOrMoreMisses'],1)
+        later=NOW+timedelta(seconds=91)
+        position['issuerObservation']=q.freshness(dict(raw,secondaryState='UNTRUSTED_STRING'),later)
+        out=report(None,later)
+        self.assertEqual(out['currentBidOnly'],0)
+        self.assertEqual(out['checkedWithin90s'],0)
+        self.assertEqual(out['secondaryGaps'],{'UNKNOWN':1})
