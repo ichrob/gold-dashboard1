@@ -79,6 +79,12 @@ def freshness(observation, now=None):
             q['code'] = 'STALE_BID_ONLY'
         elif q.get('ask') and not q.get('bid'):
             q['code'] = 'STALE_ASK_ONLY'
+    single = q.get('secondarySingle')
+    if single:
+        side = 'bid' if single.get('bid') else 'ask'
+        at = stamp(single.get(side+'At'))
+        single['fresh'] = bool(at and single.get('currency') == q.get('currency')
+            and 0 <= (now-datetime.fromisoformat(at)).total_seconds() <= MAX_AGE)
     q['tradeApproved'] = False
     q['isDegiroQuote'] = False
     return q
@@ -151,6 +157,17 @@ def parse_sg(product, points, isin, currency, now=None):
     return freshness(q, now)
 
 
+def _same_venue_eur(text, venue):
+    # Only the selected issuer venue is relevant. A Stuttgart/Frankfurt
+    # price, the underlying or a portfolio currency cannot prove this.
+    if text.count('Kursdaten ') != 1:
+        return False
+    block = text.partition('Kursdaten ')[2].partition('Stammdaten ')[0]
+    if not block.startswith('Börse '+venue+' Geld '):
+        return False
+    return re.findall(r'\bAktuell\s+(?:[A-Z]\s+)?[0-9.,]+\s*([A-Z]{3})\b',block)==['EUR']
+
+
 def parse_comdirect(html, isin, currency, issuer, now=None, primary=None):
     """Separate holdings reader: never loosen the gold KO product parser."""
     from public_product_terms import plain
@@ -200,7 +217,10 @@ def parse_comdirect(html, isin, currency, issuer, now=None, primary=None):
             raise ValueError('Missing quote side')
         row_currency=cells.get('Währung')
         if (row_currency not in (None,currency) or any(c not in (None,currency) for c in currencies)
-                or labels[0][1]!=currency and not (exact and (row_currency==currency or all(c==currency for c in currencies)))):
+                or labels[0][1]!=currency and not (exact and (row_currency==currency or all(c==currency for c in currencies)
+                    or _same_venue_eur(text,venue)))):
+            if row_currency is None and not any(currencies) and prices.count(None)==1:
+                raise ValueError('Secondary currency and side missing')
             raise ValueError('Secondary currency mismatch')
         day, clock = cells.get('Datum',''), cells.get('Zeit','')
         if not re.fullmatch(r'\d{2}\.\d{2}\.(?:\d{2}|\d{4})',day) or not re.fullmatch(r'\d{2}:\d{2}(?::\d{2})?',clock):
@@ -216,7 +236,7 @@ def parse_comdirect(html, isin, currency, issuer, now=None, primary=None):
             bidAt=at.replace(tzinfo=zone).isoformat() if prices[0] else None,
             askAt=at.replace(tzinfo=zone).isoformat() if prices[1] else None,ended=False))
     if len(found)!=1:
-        raise ValueError('Missing or ambiguous issuer row')
+        raise ValueError('Duplicate issuer rows' if found else 'Missing or ambiguous issuer row')
     return freshness(found[0],now)
 
 
@@ -273,6 +293,8 @@ def secondary(position, primary):
             'Secondary terms mismatch':'TERMS_MISMATCH',
             'Secondary issuer mismatch':'ISSUER_MISMATCH',
             'Secondary currency mismatch':'CURRENCY_MISMATCH',
+            'Secondary currency and side missing':'CURRENCY_AND_SIDE_MISSING',
+            'Duplicate issuer rows':'DUPLICATE_ROW',
             'Missing quote side':'MISSING_SIDE',
             'Missing or ambiguous issuer row':'NO_UNIQUE_ROW',
             'Missing or ambiguous quote time':'NO_QUOTE_TIME',

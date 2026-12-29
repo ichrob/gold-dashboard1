@@ -1192,7 +1192,66 @@ def historical_gold_candidates():
     return result
 
 
-def diagnostics():
+def monitor_coverage(value, monitor, now=None):
+    # Project counts only from the same snapshots. No second broker read,
+    # account identifiers, raw instruments, prices or user-provided strings.
+    now = now or datetime.now(timezone.utc)
+    rows = monitor.get('items') if isinstance(monitor,dict) and monitor.get('status')=='observed' else None
+    known = isinstance(rows,list)
+    active = set()
+    for row in (rows if known else []):
+        product = row.get('product') or {}
+        if row.get('active') is True and isinstance(product,dict) and portfolio.isin(product.get('isin')):
+            active.add((product['isin'], product.get('currency')))
+    totals = dict(held=0,checkedWithin90s=0,currentBidOnly=0,currentAskOnly=0,
+                  currentPairs=0,threeOrMoreMisses=0,activeInstrumentMatches=0 if known else None,
+                  monitorSampleKnown=known,monitorSampleBounded=True,
+                  holdingsFresh=bool(value.get('fresh')),readOnly=True)
+    reasons = Counter()
+    allowed = {'HEADER_MISMATCH','TERMS_MISMATCH','ISSUER_MISMATCH','CURRENCY_MISMATCH',
+               'CURRENCY_AND_SIDE_MISSING','NO_UNIQUE_ROW','DUPLICATE_ROW','NO_QUOTE_TIME',
+               'MISSING_SIDE','UNAVAILABLE_OR_INVALID','ONE_SIDED','STALE_BID_ONLY',
+               'STALE_ASK_ONLY','STALE_OR_UNDATED','IDENTITY_MISMATCH'}
+    for account in (value.get('snapshot') or {}).get('accounts',[]):
+        for position in account.get('positions',[]):
+            if position.get('cashEquivalent'):
+                continue
+            totals['held'] += 1
+            key = (position.get('isin'),position.get('currency'))
+            if position.get('csvLinkConflict') or not portfolio.isin(key[0]) or not key[1]:
+                reasons['UNRESOLVED_IDENTITY'] += 1
+                continue
+            if known and key in active:
+                totals['activeInstrumentMatches'] += 1
+            q = position.get('issuerObservation') or {}
+            if (q.get('isin'),q.get('currency')) != key:
+                reasons['NOT_READ'] += 1
+                continue
+            watch = q.get('holdingWatch') or {}
+            checked = holding_quotes.stamp(watch.get('checkedAt'))
+            if checked and 0 <= (now-datetime.fromisoformat(checked)).total_seconds() <= 90:
+                totals['checkedWithin90s'] += 1
+            if watch.get('missingRuns',0)>=3:
+                totals['threeOrMoreMisses'] += 1
+            if q.get('current'):
+                totals['currentPairs'] += 1
+                continue
+            if q.get('ended'):
+                reasons['ENDED'] += 1
+                continue
+            reason = q.get('secondaryState')
+            reasons[reason if reason in allowed else 'UNKNOWN'] += 1
+            single=q.get('secondarySingle') or {}
+            if q.get('identityVerified') and (q.get('bidFresh') or q.get('askFresh')):
+                if bool(q.get('bidFresh')) != bool(q.get('askFresh')):
+                    totals['currentBidOnly' if q.get('bidFresh') else 'currentAskOnly'] += 1
+            elif single.get('fresh') and single.get('currency')==key[1]:
+                totals['currentBidOnly' if single.get('bid') else 'currentAskOnly'] += 1
+    totals['secondaryGaps']=dict(reasons)
+    return totals
+
+
+def diagnostics(*, monitor_sample=None, include_coverage=False):
     value = status()
     try:
         cipher()
@@ -1200,6 +1259,7 @@ def diagnostics():
     except ReadError:
         encryption_ready = False
     return {key: value[key] for key in ('code', 'configured', 'running', 'fresh', 'intervalSeconds', 'readOnly', 'realOrders', 'liveQuotes', 'coverageVerified')} | {
+        **({'monitorCoverage': monitor_coverage(value,monitor_sample)} if include_coverage else {}),
         'checkedAt': value.get('checkedAt'), 'encryptionReady': encryption_ready,
         'initialProviderReadPaused': value.get('initialProviderReadPaused',False),
         'connectionWatch': value.get('connectionWatch'),

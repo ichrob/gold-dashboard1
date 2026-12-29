@@ -169,16 +169,26 @@ def read_storage_diagnostics_for_mcp():
 
 def read_trade_diagnostics_for_mcp():
     """Small, dedicated read-only position report; no simulation/history scan."""
+    sample = {}
+    def trades():
+        result = read_private_report_for_mcp('/trade-status')
+        if isinstance(result,dict):
+            details = result.get('details')
+            areas = details.get('areas') if isinstance(details,dict) else None
+            if isinstance(areas,dict):
+                sample['monitor'] = areas.get('tradeMonitoring')
+        return result
+
     def holdings():
-        value = snaptrade_bridge.diagnostics()
+        value = snaptrade_bridge.diagnostics(monitor_sample=sample.get('monitor'),include_coverage=True)
         keys = ('code','configured','running','fresh','checkedAt','positionsReceived',
-                'issuerQuoteCandidates','issuerObservationsCurrent','issuerObservationStates',
+                'issuerQuoteCandidates','issuerObservationsCurrent','issuerObservationStates','monitorCoverage',
                 'valuationComparisonStates','issuerMonitorRunning','readOnly','realOrders')
         return {key:value[key] for key in keys if key in value}
     return bob_diagnostics.collect({
         'background':background_health,
+        'simulationAndPush':trades,
         'holdingMonitor':holdings,
-        'simulationAndPush':lambda:read_private_report_for_mcp('/trade-status'),
     })
 
 
