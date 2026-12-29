@@ -369,11 +369,17 @@ function mount(){
    title.textContent='DEGIRO-Depot '+(i+1)+' · '+account.positions.length+' gelieferte Positionen';box.append(title);
    line(box,'CSV-Zuordnung: ',account.positions.filter(p=>p.csvEvidence).length+' von '+account.positions.length+' Positionen verknüpft');
    meta.textContent='Bestandsquelle: '+stamp(account.positionsSourceAt)+' · Bargeldquelle: '+stamp(account.cashSourceAt)+' · '+(account.freshnessMode==='realtime'?'Anbieter meldet aktuellen Abruf':'verzögert oder unbekannt');box.append(meta);
-   const tracked=account.positions.filter(row=>row.isin&&!row.cashEquivalent);
-   const currentPairs=tracked.filter(row=>row.issuerObservation?.current===true).length;
+   const tracked=account.positions.filter(row=>!row.cashEquivalent);
+   const checked=tracked.filter(row=>{
+    const q=row.issuerObservation;
+    const age=Date.now()-Date.parse(q?.lastAttemptAt||q?.observedAt||'');
+    return row.isin&&!row.csvLinkConflict&&q?.isin===row.isin&&q.currency===row.currency&&age>=0&&age<=90000;
+   });
+   const currentPairs=checked.filter(row=>row.issuerObservation?.current===true).length;
    const holdingTime=Date.parse(account.positionsSourceAt||'');
    const ageMinutes=Math.floor((Date.now()-holdingTime)/60000);
    if(tracked.length){
+    line(box,'Kursprüfung im Depot: ',checked.length+' von '+tracked.length+' Positionen in den letzten 90 Sekunden geprüft. Ein Prüfversuch bestätigt keinen Kurs.');
     line(box,'Depotbeobachtung: ',currentPairs+' von '+tracked.length+' Positionen mit aktuellem Kurspaar. Separate Kursprüfung ohne Trade-Alarm.');
     line(box,'Alter der Bestandsdaten: ',Number.isFinite(ageMinutes)&&ageMinutes>=0?ageMinutes+' Min.':'unbekannt');
     if(!data.fresh||data.code!=='READ_OK'||currentPairs<tracked.length)
@@ -410,14 +416,17 @@ function mount(){
     else if(comparison?.state==='WITHIN_OBSERVED_SPREAD')line(card,'Kursvergleich: ','Depotbewertung im beobachteten Bereich; mangels originaler Depot-Kurszeit nicht verifiziert.');
     const observation=item.issuerObservation;
     if(observation){
-     const states={CURRENT:'aktuelles Kurspaar beobachtet',ONE_SIDED:'nur eine Kursseite aktuell',STALE_OR_UNDATED:'keine aktuellen datierten Kurse',ENDED:'Emittent meldet Produktende',SOURCE_UNAVAILABLE:'Quelle momentan nicht lesbar',UNSUPPORTED:'noch kein passender Depot-Kursleser'};
+     const states={EMPTY_CHART:'SG liefert keine Chartpunkte',STALE_BID_ONLY:'nur Geldkurs geliefert und nicht aktuell bestätigt',STALE_ASK_ONLY:'nur Briefkurs geliefert und nicht aktuell bestätigt',CURRENT:'aktuelles Kurspaar beobachtet',ONE_SIDED:'nur eine Kursseite aktuell',STALE_OR_UNDATED:'keine aktuellen datierten Kurse',ENDED:'Emittent meldet Produktende',SOURCE_UNAVAILABLE:'Quelle momentan nicht lesbar',UNSUPPORTED:'noch kein passender Depot-Kursleser'};
      line(card,'30-Sekunden-Depotbeobachtung: ',states[observation.code]||'noch nicht bestätigt');
      if(observation.source)line(card,'Quelle: ',observation.source+(observation.kind==='issuer-chart'?' · Chartbeobachtung, kein ausführbarer Kurs':' · kein DEGIRO-Ausführungskurs'));
      if(observation.bid!==null&&observation.bid!==undefined)line(card,'Beobachtet Geld: ',amount(observation.bid,observation.currency)+' · '+stamp(observation.bidAt)+(observation.bidFresh?'':' · nicht aktuell bestätigt'));
      if(observation.ask!==null&&observation.ask!==undefined)line(card,'Beobachtet Brief: ',amount(observation.ask,observation.currency)+' · '+stamp(observation.askAt)+(observation.askFresh?'':' · nicht aktuell bestätigt'));
      line(card,'Zuletzt geprüft: ',stamp(observation.lastAttemptAt||observation.observedAt));
      if(observation.lastAttemptState==='OLDER_SOURCE_PAIR')line(card,'Kurszeit: ','Die letzte Antwort war älter. Die ursprünglichen Zeitstempel bleiben maßgeblich.');
-     if(!observation.current&&observation.secondaryState)line(card,'Zweitquelle: ',observation.secondaryState==='UNAVAILABLE_OR_INVALID'?'Kein eindeutig zuordenbares Kurspaar erhalten.':'Kein aktuelles Kurspaar erhalten.');
+     if(!observation.current&&observation.secondaryState){
+      const reasons={MISSING_SIDE:'Geld oder Brief fehlt.',NO_UNIQUE_ROW:'Keine eindeutige Emittentenzeile.',NO_QUOTE_TIME:'Keine eindeutige Kurszeit.',IDENTITY_MISMATCH:'Produkt, Emittent oder Währung nicht eindeutig bestätigt.',UNAVAILABLE_OR_INVALID:'Kein eindeutig zuordenbares Kurspaar erhalten.'};
+      line(card,'Zweitquelle: ',reasons[observation.secondaryState]||'Kein aktuelles Kurspaar erhalten.');
+     }
      if(item.observedPositionValue!==null&&item.observedPositionValue!==undefined){line(card,'Wert aus beobachtetem Geldkurs · berechnet: ',amount(item.observedPositionValue,item.currency)+' · Menge aus zeitlich geprüftem Depotabruf');line(card,'Gewinn/Verlust dazu · berechnet: ',amount(item.observedUnrealizedPnl,item.currency)+' · vor separaten Gebühren');}
     }
     box.append(card);
