@@ -170,7 +170,11 @@ def parse_comdirect(html, isin, currency, issuer, now=None):
             if not re.fullmatch(r'Realtime Kurs (?:\d+|\d{1,3}(?:\.\d{3})+),\d{1,6}',raw):
                 raise ValueError('Missing quote side')
             prices.append(Decimal(raw.removeprefix('Realtime Kurs ').replace('.','').replace(',','.')))
-        at=datetime.strptime(cells['Datum']+' '+cells['Zeit'],'%d.%m.%y %H:%M')
+        day, clock = cells['Datum'], cells['Zeit']
+        if not re.fullmatch(r'\d{2}\.\d{2}\.(?:\d{2}|\d{4})',day) or not re.fullmatch(r'\d{2}:\d{2}(?::\d{2})?',clock):
+            raise ValueError('Missing or ambiguous quote time')
+        fmt = ('%d.%m.%Y' if len(day)==10 else '%d.%m.%y') + (' %H:%M:%S' if len(clock)==8 else ' %H:%M')
+        at=datetime.strptime(day+' '+clock,fmt)
         zone=ZoneInfo('Europe/Berlin')
         if at.replace(tzinfo=zone,fold=0).utcoffset()!=at.replace(tzinfo=zone,fold=1).utcoffset() or not 0<prices[0]<=prices[1]:
             raise ValueError('Ambiguous time or quote')
@@ -183,6 +187,30 @@ def parse_comdirect(html, isin, currency, issuer, now=None):
     return freshness(found[0],now)
 
 
+def _retain_pair(position, primary, now=None):
+    """Keep only a still valid pair from the same listing on a dated regression."""
+    old = position.get('issuerObservation')
+    if (not isinstance(old,dict) or position.get('csvLinkConflict')
+            or primary.get('code') != 'STALE_OR_UNDATED' or primary.get('ended')
+            or not primary.get('identityVerified') or not old.get('identityVerified')
+            or any(primary.get(k) != old.get(k) for k in ('isin','currency','source','kind'))
+            or any(not position.get(k) or primary.get(k)!=position[k] for k in ('isin','currency'))):
+        return primary
+    old = freshness(old,now)
+    if not old['current']:
+        return primary
+    for side in ('bid','ask'):
+        t = stamp(primary.get(side+'At'))
+        if not t or datetime.fromisoformat(t) >= datetime.fromisoformat(stamp(old[side+'At'])):
+            return primary
+    if not (decimal(primary.get('bid')) and decimal(primary.get('ask'))
+            and 0 < decimal(primary['bid']) <= decimal(primary['ask'])):
+        return primary
+    old['lastAttemptAt'] = primary.get('observedAt')
+    old['lastAttemptState'] = 'OLDER_SOURCE_PAIR'
+    return old
+
+
 def secondary(position, primary):
     if primary.get('current') or primary.get('ended') or position.get('currency')!='EUR':
         return primary
@@ -192,7 +220,7 @@ def secondary(position, primary):
     if not issuer:
         return primary
     try:
-        request=Request(COMDIRECT+'inf/zertifikate/'+position['isin'],headers={'User-Agent':'Bob public holdings observation','Accept':'text/html'})
+        request=Request(COMDIRECT+'inf/zertifikate/'+position['isin'],headers={'User-Agent':'Bob public holdings observation','Accept':'text/html','Cache-Control':'no-cache','Pragma':'no-cache'})
         with open_public_page(request,timeout=5) as response:
             if not response.url.startswith(COMDIRECT):
                 raise ValueError('Unexpected secondary redirect')
@@ -202,9 +230,10 @@ def secondary(position, primary):
         value=parse_comdirect(body.decode('utf-8'),position['isin'],position['currency'],issuer)
         if value['current']:
             return value
+        primary['secondaryState'] = value['code']
     except Exception:
-        pass
-    return primary
+        primary['secondaryState'] = 'UNAVAILABLE_OR_INVALID'
+    return _retain_pair(position,primary)
 
 
 def get_observation(position, get=read_json):
@@ -232,7 +261,10 @@ def get_observation(position, get=read_json):
                     if len(_IDENTITIES)>=256:
                         _IDENTITIES.pop(next(iter(_IDENTITIES)))
                     _IDENTITIES[(isin,currency)] = (time.monotonic(), product)
-            points = get(SG+'EmcWebApi/api/Prices/Live?productId='+str(product['Id']))
+            # Revalidate the chart once per existing observation slot. Only the
+            # issuer's Date field can establish freshness.
+            points = get(SG+'EmcWebApi/api/Prices/Live?productId='+str(product['Id'])
+                         +'&_='+str(int(time.time()//30)*30000))
             return secondary(position,parse_sg(product, points, isin, currency))
     except Exception:
         q['code'] = 'SOURCE_UNAVAILABLE'

@@ -127,3 +127,47 @@ class TerminalObservationTests(unittest.TestCase):
         self.assertFalse(proof['settlementConfirmed'])
         data=snapshot();data['result']['config']['isCanceled']=True
         self.assertIsNone(q.terminal_observation(p,lambda *args:data,NOW))
+
+
+class HoldingFreshnessRegressionTests(unittest.TestCase):
+    def test_regressing_pair_does_not_retime_evidence(self):
+        old=dict(isin=SG_ISIN,currency='EUR',identityVerified=True,kind='issuer-chart',
+                 source='test',bid='5',ask='6',bidAt=NOW.isoformat(),askAt=NOW.isoformat(),observedAt=NOW.isoformat())
+        p=dict(isin=SG_ISIN,currency='EUR',issuerObservation=old)
+        stale=(NOW-timedelta(seconds=140)).isoformat()
+        incoming=q.freshness(dict(old,bidAt=stale,askAt=stale),NOW)
+        result=q._retain_pair(p,incoming,NOW+timedelta(seconds=89))
+        self.assertEqual(result['bidAt'],old['bidAt'])
+        self.assertEqual(result['observedAt'],old['observedAt'])
+        self.assertFalse(result['tradeApproved'])
+        self.assertFalse(q._retain_pair(p,incoming,NOW+timedelta(seconds=91))['current'])
+        for change in [dict(ended=True),dict(askAt=None),dict(source='other'),dict(ask='1'),
+                       dict(currency='USD'),dict(isin=ISIN),dict(identityVerified=False),
+                       dict(bidAt=(NOW+timedelta(seconds=5)).isoformat())]:
+            bad=dict(incoming,**change)
+            self.assertIs(q._retain_pair(p,bad,NOW),bad)
+
+    def test_chart_slot_never_used_as_quote_time(self):
+        calls=[]
+        def get(url):
+            calls.append(url)
+            if 'Products/' in url:
+                return dict(Isin=SG_ISIN,Id=1,Currency='EUR',ExchangeCode='CBDE',Status=1)
+            return [dict(Bid=1,Ask=2,Date='2020-01-01T12:00:00Z')]
+        with patch.dict(q._IDENTITIES,{},clear=True), patch.object(q,'secondary',side_effect=lambda p,v:v):
+            with patch.object(q.time,'time',return_value=1234):
+                result=q.get_observation(dict(isin=SG_ISIN,currency='EUR',name='SG Synthetic'),get)
+        self.assertEqual(len(calls),2)
+        self.assertTrue(calls[-1].endswith('productId=1&_=1230000'))
+        self.assertFalse(result['current'])
+        self.assertTrue(result['bidAt'].startswith('2020-01-01'))
+
+    def test_unambiguous_seconds_and_full_year(self):
+        html=Path('test_fixtures/comdirect_sg_quote.html').read_text()
+        import re
+        html=re.sub(r'\b\d{2}\.\d{2}\.\d{2}\b','14.10.2026',html)
+        html=re.sub(r'\b\d{2}:\d{2}\b','10:15:27',html)
+        now=datetime.fromisoformat('2026-10-14T08:15:30+00:00')
+        result=q.parse_comdirect(html,SG_ISIN,'EUR','Société Générale',now)
+        self.assertTrue(result['current'])
+        self.assertIn('10:15:27',result['askAt'])
