@@ -4,6 +4,7 @@ This module cannot approve a product, estimate a quote, or access a broker.
 SG chart points remain chart observations, never executable bid/ask evidence.
 """
 import copy
+from html.parser import HTMLParser
 from datetime import datetime, timezone
 from decimal import Decimal
 import json
@@ -157,13 +158,45 @@ def parse_sg(product, points, isin, currency, now=None):
     return freshness(q, now)
 
 
+class _CellLabels(HTMLParser):
+    """Parse one quote row without trusting attribute spelling or order."""
+    def __init__(self):
+        super().__init__(convert_charrefs=True)
+        self.cells = {}
+        self._label = None
+        self._chunks = []
+
+    def handle_starttag(self, tag, attrs):
+        if tag.lower() not in ('td', 'th'):
+            return
+        labels = [value for key, value in attrs if key.lower() == 'data-label']
+        if len(labels) > 1:
+            raise ValueError('Ambiguous quote row')
+        if labels:
+            label = labels[0]
+            if label in self.cells:
+                raise ValueError('Ambiguous quote row')
+            self._label = label
+            self._chunks = []
+
+    def handle_data(self, data):
+        if self._label is not None:
+            self._chunks.append(data)
+
+    def handle_endtag(self, tag):
+        if tag.lower() in ('td', 'th') and self._label is not None:
+            self.cells[self._label] = ''.join(self._chunks)
+            self._label = None
+            self._chunks = []
+
+
 def _same_venue_eur(text, venue):
     # Only the selected issuer venue is relevant. A Stuttgart/Frankfurt
     # price, the underlying or a portfolio currency cannot prove this.
     if text.count('Kursdaten ') != 1:
         return False
     block = text.partition('Kursdaten ')[2].partition('Stammdaten ')[0]
-    if not block.startswith('Börse '+venue+' Geld '):
+    if block.count('Börse ') != 1 or not block.startswith('Börse '+venue+' Geld '):
         return False
     return re.findall(r'\bAktuell\s+(?:[A-Z]\s+)?[0-9.,]+\s*([A-Z]{3})\b',block)==['EUR']
 
@@ -194,11 +227,10 @@ def parse_comdirect(html, isin, currency, issuer, now=None, primary=None):
              and direct.get('kind')==('issuer-chart' if issuer=='Société Générale' else 'issuer-bid-ask'))
     found = []
     for row in re.findall(r'<tr\b[^>]*>(.*?)</tr>',html,re.S|re.I):
-        cells = {}
-        for label,value in re.findall(r'<t[dh]\b[^>]*data-label="([^"]+)"[^>]*>(.*?)</t[dh]>',row,re.S|re.I):
-            if label in cells:
-                raise ValueError('Ambiguous quote row')
-            cells[label]=plain(value)
+        parser = _CellLabels()
+        parser.feed(row)
+        parser.close()
+        cells = {label: plain(value) for label, value in parser.cells.items()}
         if cells.get('LiveTrading')!=venue:
             continue
         prices=[]
