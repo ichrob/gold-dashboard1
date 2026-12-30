@@ -261,6 +261,38 @@ def _report_read_phase(phase, read, *args):
         raise
 
 
+def _trial_batches(cursor):
+    # Some result adapters implement only fetchall(). Use a bounded read
+    # for DB-API cursors and retain compatibility with those adapters.
+    if not callable(getattr(type(cursor),'fetchmany',None)):
+        yield from cursor.fetchall()
+        return
+    while batch := cursor.fetchmany(8):
+        yield from batch
+
+
+def _background_trials(cursor):
+    # Retain only the required trial fields. Preserve missing/null semantics
+    # and leave malformed data to the original report validators.
+    keys=('cohort','ready','valid','adx','at')
+    rows=[]
+    for day,phase,payload,outcome in cursor:
+        if isinstance(payload,dict):
+            p={k:payload[k] for k in keys if k in payload}
+            evidence=payload.get('evidence')
+            if isinstance(evidence,dict):
+                context=evidence.get('context')
+                if isinstance(context,dict):
+                    context={k:context[k] for k in ('adx','trend') if k in context}
+                p['evidence']={'context':context}
+            elif 'evidence' in payload:
+                p['evidence']=evidence
+        else:
+            p=payload
+        rows.append((day,phase,p,outcome))
+    return rows
+
+
 def report(conn,now=None,include_history=True):
     now=int(time.time()*1000) if now is None else now
     protocol=_report_read_phase('protocol', lambda: conn.execute(
@@ -270,9 +302,12 @@ def report(conn,now=None,include_history=True):
     stats=_report_read_phase('observation-stats', lambda: conn.execute('''SELECT count(*),count(*) FILTER (WHERE valid),
         count(DISTINCT day) FILTER (WHERE valid),max(slot) FROM bob_improvement_observations
         WHERE campaign=%s AND slot<%s''',(VERSION,now//30000*30000)).fetchone())
-    rows=_report_read_phase('trials', lambda: conn.execute(
-        'SELECT day,phase,payload,outcome FROM bob_improvement_trials WHERE campaign=%s ORDER BY slot',
-        (VERSION,)).fetchall())
+    def read_trials():
+        cursor=conn.execute(
+            'SELECT day,phase,payload,outcome FROM bob_improvement_trials WHERE campaign=%s ORDER BY slot',
+            (VERSION,))
+        return cursor.fetchall() if include_history else _background_trials(_trial_batches(cursor))
+    rows=_report_read_phase('trials', read_trials)
     snapshots=_report_read_phase('real-trades', lambda: conn.execute('''SELECT snapshot FROM bob_real_trades WHERE active=FALSE
         AND updated_at>=to_timestamp(%s/1000.0) ORDER BY updated_at''',(START,)).fetchall())
     state=_report_read_phase('validation-state', lambda: conn.execute(

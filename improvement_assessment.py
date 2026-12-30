@@ -17,31 +17,44 @@ def regime(payload):
     return {'LONG':'rising','SHORT':'falling'}.get(trend,'unknown')
 
 
-def interval(rows,scenario=0):
-    """Exploratory two-day block bootstrap, not a universal performance proof."""
+def _intervals(rows,scenarios):
+    """Use the identical two-day block draw for both predeclared costs."""
     daily=defaultdict(list)
     for day,phase,p,o in rows:
         if o:
-            s=o['scenarios'][scenario];daily[day].append(s['candidate']-s['baseline'])
+            daily[day].append(tuple(o['scenarios'][i]['candidate']-o['scenarios'][i]['baseline']
+                                    for i in scenarios))
     days=sorted(daily)
-    if len(days)<20:return None
+    if len(days)<20:return [None]*len(scenarios)
     blocks=[]
     for i in range(0,len(days),2):
         values=[v for day in days[i:i+2] for v in daily[day]]
-        blocks.append((sum(values),len(values)))
-    rng=random.Random(20261019);means=[]
+        blocks.append((len(values),*(sum(series) for series in zip(*values))))
+    rng=random.Random(20261019)
+    means=[[] for i in scenarios]
     for _ in range(1000):
-        draw=rng.choices(blocks,k=len(blocks));means.append(sum(x[0] for x in draw)/sum(x[1] for x in draw))
-    means.sort()
-    return dict(low=means[24],high=means[974],days=len(days),blocks=len(blocks),
-                method='Orientierender 95%-Bereich aus Zweitagesblöcken; keine allgemeine Gewinnzusage.')
+        draw=rng.choices(blocks,k=len(blocks))
+        counts,*sums=zip(*draw)
+        n=sum(counts)
+        for acc,series in zip(means,sums):
+            acc.append(sum(series)/n)
+    result=[]
+    for series in means:
+        series.sort()
+        result.append(dict(low=series[24],high=series[974],days=len(days),blocks=len(blocks),
+                method='Orientierender 95%-Bereich aus Zweitagesblöcken; keine allgemeine Gewinnzusage.'))
+    return result
+
+
+def interval(rows,scenario=0):
+    return _intervals(rows,(scenario,))[0]
 
 
 def assess(rows,comparison,real,progress,started,reliability):
     current=[r for r in rows if r[2].get('cohort')==comparison['cohort'] and r[1]=='validation']
     done=[r for r in current if r[3]];v=comparison['validation']
     enough=progress[2]==100
-    bounds=[interval(done,i) for i in range(2)]
+    bounds=_intervals(done,(0,1))
     differences=[s['difference'] for s in v['scenarios']]
     retained=v['retained']/v['count'] if v['count'] else 0
     code='collecting' if not done else 'unclear'
