@@ -72,6 +72,25 @@ class InstallerTests(unittest.TestCase):
             with self.assertRaises(ValueError):
                 bootstrap._preconditions()
 
+    def test_prebuilt_client_needs_extractor_without_dev_tools(self):
+        with patch("platform.machine",return_value="x86_64"), \
+             patch("shutil.which",side_effect={"dpkg-deb":"/usr/bin/dpkg-deb"}.get), \
+             patch("subprocess.run",side_effect=AssertionError("no build probe")):
+            bootstrap._preconditions()
+        with patch("platform.machine",return_value="x86_64"), \
+             patch("shutil.which",return_value=None):
+            with self.assertRaises(ValueError) as exc:
+                bootstrap._preconditions()
+            self.assertEqual(bootstrap._failure_status(exc.exception)["reason"],"extractor")
+
+    def test_failure_reason_never_exposes_arbitrary_text(self):
+        state=bootstrap._failure_status(ValueError("private-data"))
+        self.assertNotIn("private-data",str(state))
+        self.assertEqual(state["reason"],"validation")
+        self.assertFalse(state["readyToRepack"])
+        self.assertEqual(bootstrap._failure_status(ValueError(
+            "Pinned signed-repository package mismatch"))["reason"],"digest-or-size")
+
     def test_status_does_not_claim_disk_reclamation(self):
         state=bootstrap.status()
         self.assertFalse(state["databaseModified"])
