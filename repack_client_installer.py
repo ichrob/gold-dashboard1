@@ -43,12 +43,10 @@ def _clean_status(status, kind=None):
 def _preconditions():
     if platform.machine() not in ("x86_64", "AMD64"):
         raise ValueError("Unsupported architecture")
-    if shutil.which("dpkg-deb") is None or shutil.which("pg_config") is None:
-        raise ValueError("Debian PostgreSQL client prerequisites missing")
-    conf=subprocess.run(["pg_config","--version"],check=True,
-        capture_output=True,text=True,timeout=4)
-    if not conf.stdout.startswith("PostgreSQL 18."):
-        raise ValueError("PostgreSQL 18 client tools required")
+    # A prebuilt standalone client needs no development tools. The PG18
+    # package, architecture, digest and actual executable are checked below.
+    if shutil.which("dpkg-deb") is None:
+        raise ValueError("Debian package extractor missing")
 
 
 def _fetch():
@@ -131,6 +129,25 @@ def client_available():
         return False
 
 
+def _failure_status(error):
+    result = _clean_status("client-unavailable", type(error).__name__)
+    # Never publish exception text, file paths, URLs or subprocess output.
+    if isinstance(error, ValueError):
+        result["reason"] = {
+            "Unsupported architecture": "architecture",
+            "Debian package extractor missing": "extractor",
+            "Unsafe private client directory": "directory",
+            "Unexpected package host": "origin",
+            "Pinned signed-repository package mismatch": "digest-or-size",
+            "Wrong PGDG package identity": "package-fields",
+            "Missing isolated client": "package-layout",
+            "Invalid binary file": "binary-file",
+            "Not a native executable": "binary-format",
+            "pg_repack client version mismatch": "binary-version",
+        }.get(str(error), "validation")
+    return result
+
+
 def start_if_enabled():
     """Fire-and-forget one opt-in, nonblocking startup probe, without DB I/O."""
     if os.environ.get("BOB_REPACK_CLIENT_PREPARE")!="1":
@@ -143,7 +160,7 @@ def start_if_enabled():
             try:
                 _STATUS=prepare_once()
             except Exception as error:
-                _STATUS=_clean_status("client-unavailable",type(error).__name__)
+                _STATUS=_failure_status(error)
             print("BOB_REPACK_CLIENT "+json.dumps(_STATUS,sort_keys=True),flush=True)
         finally:
             _LOCK.release()
