@@ -144,8 +144,8 @@ phase names identify export/restore/upload failures without exposing credentials
 The live v2 export stopped safely at 512 MiB raw COPY bytes. v3 separates the
 512 MiB compressed/download ceiling from a 4 GiB streamed raw snapshot ceiling.
 COPY is split only between complete records into at most 32 MiB segments. Each
-segment is sorted on worker scratch and written into one ZIP (compression level
-1); neither 4 GiB of scratch nor RAM is allocated. Sort scratch and restoration
+segment is sorted on worker scratch and written into one ZIP (raw DEFLATE via ISA-L level 1 for daily Drive COPY members,
+standard zlib level 1 for the manifest and as compatibility fallback); neither 4 GiB of scratch nor RAM is allocated. Sort scratch and restoration
 remain bounded by one segment. Individual records still have a 16 MiB ceiling.
 
 The source remains one repeatable-read, read-only snapshot. Every segment records
@@ -169,3 +169,18 @@ changing old rows. BOB_ARCHIVE_ATTEMPT defaults to `scheduled`; an operator may
 set a new alphanumeric/dash/underscore attempt ID for a deliberate same-day
 retry. The same ID cannot repeat that day, including across restarts. This is
 not automatic retry after an ambiguous upload or interrupted attempt.
+
+## Drive ZIP capacity
+
+The Drive worker uses the existing export once. The per-entry encoder is local
+to the fresh COPY writer. No compression runs on PostgreSQL. A missing encoder
+or unsupported writer layout leaves the original ZIP writer in place. A write
+failure stops the export without a second snapshot. The manifest format, 512 MiB
+ZIP limit, raw limits, quota preflight, encryption and both restore checks stay
+in force. The verified receipt adds archiveZipBytes, archiveZipReserveBytes and
+compactSegments. The ZIP size does not include the encryption envelope.
+Different compressors can produce different container digests. Always retain
+each original ZIP digest and encrypted anchor. Never reconstruct an exact delta
+base from a different encoding. Revert the compact_drive argument to False to
+restore the previous encoding for future snapshots. Existing recovery tools
+need no ISA-L installation.
