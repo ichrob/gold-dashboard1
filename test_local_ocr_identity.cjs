@@ -71,3 +71,15 @@ assert.deepEqual(excluded.items.map(p=>p.isin),ids);
 assert.equal(excluded.items[2].listRow.excluded,true);
 assert.equal(excluded.items[2].listRow.complete,false);
 assert.equal(excluded.evidence.products[2].listVenueEvidence,null);
+
+// Coverage diagnostics cannot turn disagreement into a missing ratio or a vote.
+for (const [from,to,reason] of [['2166','2167','ko-conflict'],['Bv 10','Bv 100','ratio-conflict'],
+                                ['EUR','CHF','currency-conflict'],['2126.05','2126.15','strike-conflict']]) {
+ const change={expectedIsins:[id],passes:[[row],[row.replace(from,to)]]};
+ const report=productCoverage([{localOcr:change}]).products[0];
+ assert.equal(report.complete,false);
+ assert.deepEqual(report.unverifiedFields,[reason]);
+ assert.equal(JSON.stringify(report).includes('2166'),false);
+}
+const unmatched={appText:{before:[plain],after:[plain+' ']}};
+assert.deepEqual(productCoverage([unmatched]).products[0].unverifiedFields,['row-format']);
