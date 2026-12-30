@@ -226,7 +226,7 @@ def parse_comdirect(html, isin, currency, issuer, now=None, primary=None):
              and direct.get('currency')==currency and direct.get('ended') is False
              and direct.get('kind')==('issuer-chart' if issuer=='Société Générale' else 'issuer-bid-ask'))
     found = []
-    for row in re.findall(r'<tr\\b[^>]*>(.*?)</tr>',html,re.S|re.I):
+    for row in re.findall(r'<tr\b[^>]*>(.*?)</tr>',html,re.S|re.I):
         parser = _CellLabels()
         parser.feed(row)
         parser.close()
