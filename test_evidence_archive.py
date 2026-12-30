@@ -13,6 +13,27 @@ import evidence_archive as archive
 
 
 class ArchiveSafety(unittest.TestCase):
+    def test_compact_drive_zip_uses_standard_reader_without_global_changes(self):
+        encoder = archive._drive_encoder()
+        self.assertIsNotNone(encoder)
+        original = zipfile.zlib
+        for raw in (b'', b'one', bytes(range(256))*1000, os.urandom(131073)):
+            target = io.BytesIO()
+            with zipfile.ZipFile(target, 'w', zipfile.ZIP_DEFLATED, compresslevel=1) as z:
+                with z.open('0.copy', 'w') as member:
+                    self.assertTrue(archive._configure_copy_writer(member, encoder))
+                    for pos in range(0, len(raw), 4093):
+                        member.write(raw[pos:pos+4093])
+                with z.open('1.copy', 'w') as member:
+                    self.assertFalse(archive._configure_copy_writer(member, None))
+                    member.write(raw)
+            with zipfile.ZipFile(target) as restored:
+                self.assertIsNone(restored.testzip())
+                for name in restored.namelist():
+                    self.assertEqual(restored.read(name), raw)
+                    self.assertEqual(restored.getinfo(name).compress_type, zipfile.ZIP_DEFLATED)
+            self.assertIs(zipfile.zlib, original)
+
     def test_segments_preserve_every_record_and_do_not_split_rows(self):
         raw = b'bbb\na\ncc\ncc\n\n'
         with patch.object(archive, 'SEGMENT_BYTES', 6):
@@ -268,6 +289,21 @@ class ArchivePostgres(unittest.TestCase):
                 path = Path(d)/'original.zip'
                 proof = archive.export(dsn, path, {'original','absent'}, schema)
                 self.assertEqual(proof['tables'][0]['rows'], 6)
+                compact = Path(d)/'compact.zip'
+                packed = archive.export(dsn, compact, {'original','absent'}, schema, compact_drive=True)
+                self.assertEqual(packed['compactSegments'], 1)
+                self.assertEqual(packed['tables'], proof['tables'])
+                self.assertTrue(archive.restore_check(compact, packed['sha256'], dsn,
+                                                      temporary_session=True)['restoreVerified'])
+                with patch.object(archive, '_drive_encoder', return_value=None):
+                    backup = archive.export(dsn, Path(d)/'fallback.zip', {'original'}, schema, compact_drive=True)
+                    self.assertEqual(backup['compactSegments'], 0)
+                    self.assertEqual(backup['tables'], proof['tables'])
+                with patch.object(archive, 'MAX_BYTES', 32):
+                    blocked = Path(d)/'blocked.zip'
+                    with self.assertRaises(archive.ArchiveByteBudgetExceeded):
+                        archive.export(dsn, blocked, {'original'}, schema, compact_drive=True)
+                    self.assertFalse(blocked.exists())
                 self.assertEqual(proof['absentTables'], ['absent'])
                 with zipfile.ZipFile(path) as saved:
                     raw = saved.read('manifest.json')

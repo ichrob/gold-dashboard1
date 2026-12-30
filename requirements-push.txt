@@ -17,6 +17,8 @@ certifi>=2026.10.19
 
 # Internal, opt-in Drive archive worker.
 -r requirements-archive.txt
+# Faster, lossless standard ZIP compression in the scheduled Drive export only.
+isal==1.8.0
 
 # Encrypt owner-provided archive OAuth configuration at rest.
 cryptography>=46.0.3

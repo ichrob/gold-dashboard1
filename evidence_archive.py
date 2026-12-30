@@ -5,6 +5,7 @@ isolated PostgreSQL restore must reproduce every byte of each sorted COPY file.
 Credentials are environment-only; archives must stay in the private Drive folder.
 """
 import argparse
+from contextlib import closing
 import hashlib
 import heapq
 import json
@@ -231,7 +232,33 @@ def copy_segments(blocks, limit):
             yield part
 
 
-def export(dsn, destination, tables=None, schema='public', progress=None):
+def _drive_encoder():
+    """Local raw DEFLATE only. Readers still use the standard ZIP decoder."""
+    try:
+        import zlib
+        from isal import isal_zlib
+        probe = isal_zlib.compressobj(level=1, wbits=-15)
+        sample = b'archive-preflight\n' * 128
+        if zlib.decompress(probe.compress(sample) + probe.flush(), -15) == sample:
+            return isal_zlib.compressobj
+    except (ImportError, OSError, ValueError, TypeError, RuntimeError, zlib.error):
+        pass
+    return None
+
+
+def _configure_copy_writer(out, encoder):
+    # CPython has no public per-entry encoder factory. Only replace a fresh
+    # DEFLATE writer before the first byte. Do not change zipfile globals,
+    # the manifest encoder, the CRC calculation or the decompression path.
+    if (encoder is not None and getattr(out, '_file_size', None) == 0
+            and getattr(out, '_compressor', None) is not None
+            and getattr(getattr(out, '_zinfo', None), 'compress_type', None) == zipfile.ZIP_DEFLATED):
+        out._compressor = encoder(level=1, wbits=-15)
+        return True
+    return False
+
+
+def export(dsn, destination, tables=None, schema='public', progress=None, *, compact_drive=False):
     import psycopg
     destination = Path(destination)
     if destination.exists():
@@ -240,6 +267,8 @@ def export(dsn, destination, tables=None, schema='public', progress=None):
     destination.parent.mkdir(parents=True, exist_ok=True)
     if shutil.disk_usage(destination.parent).free < MAX_BYTES * 2:
         raise ValueError('Insufficient scratch space for bounded export')
+    encoder = _drive_encoder() if compact_drive else None
+    compact_segments = 0
     with tempfile.TemporaryDirectory(dir=destination.parent) as work:
         stage = Path(work) / 'archive.zip'
         manifest = dict(version=VERSION, createdAt=datetime.now(timezone.utc).isoformat(),
@@ -281,16 +310,19 @@ def export(dsn, destination, tables=None, schema='public', progress=None):
                 if not columns or any(not TYPE.fullmatch(t) for _,t in columns):
                     raise ValueError('Unsupported column type; export stopped without deleting data')
                 blocks = source_copy_blocks(conn, schema, table, [c[0] for c in columns])
-                for segment, part in enumerate(copy_segments(blocks, remaining)):
-                    filename = str(len(manifest['tables'])) + '.copy'
-                    with z.open(filename, 'w') as out:
-                        proof = canonical_copy(iter(lambda: part.read(1024*1024), b''), out, SEGMENT_BYTES)
-                    remaining -= proof['bytes']
-                    manifest['tables'].append(dict(name=table, segment=segment, columns=columns, file=filename, **proof))
-                    if stage.stat().st_size > MAX_BYTES:
-                        raise ArchiveByteBudgetExceeded('Compressed archive budget exceeded')
-                    if progress:
-                        progress('export-' + str((MAX_RAW_BYTES-remaining)//(1024*1024)) + '-MiB')
+                with closing(blocks):
+                    for segment, part in enumerate(copy_segments(blocks, remaining)):
+                        filename = str(len(manifest['tables'])) + '.copy'
+                        with z.open(filename, 'w') as out:
+                            if compact_drive and _configure_copy_writer(out, encoder):
+                                compact_segments += 1
+                            proof = canonical_copy(iter(lambda: part.read(1024*1024), b''), out, SEGMENT_BYTES)
+                        remaining -= proof['bytes']
+                        manifest['tables'].append(dict(name=table, segment=segment, columns=columns, file=filename, **proof))
+                        if stage.stat().st_size > MAX_BYTES:
+                            raise ArchiveByteBudgetExceeded('Compressed archive budget exceeded')
+                        if progress:
+                            progress('export-' + str((MAX_RAW_BYTES-remaining)//(1024*1024)) + '-MiB')
             manifest_bytes = json.dumps(manifest, sort_keys=True).encode('utf-8')
             z.writestr('manifest.json', manifest_bytes)
         if stage.stat().st_size > MAX_BYTES:
@@ -298,7 +330,10 @@ def export(dsn, destination, tables=None, schema='public', progress=None):
         # Hard link is atomic and fails if another process created destination.
         os.chmod(stage, 0o600)
         os.link(stage, destination)
-    return dict(sha256=digest(destination), manifestSha256=hashlib.sha256(manifest_bytes).hexdigest(), **manifest)
+    result = dict(sha256=digest(destination), manifestSha256=hashlib.sha256(manifest_bytes).hexdigest(), **manifest)
+    if compact_drive:
+        result['compactSegments'] = compact_segments
+    return result
 
 
 def restored_study_rows(items):

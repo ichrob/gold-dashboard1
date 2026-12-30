@@ -195,7 +195,8 @@ def run(source_dsn, restore_dsn, work_directory, drive, *, temporary_session=Fal
         'DATABASE_URL': source_dsn,
         'BOB_ARCHIVE_RESTORE_DATABASE_URL': restore_dsn}) else 'other-or-unverified')
     progress('export')
-    result = archive.export(source_dsn, path, progress=progress)
+    result = archive.export(source_dsn, path, progress=progress, compact_drive=True)
+    zip_bytes = path.stat().st_size
     checksum = result['sha256']
     # Check locally before consuming Drive storage, then restore again from Drive.
     progress('local-restore')
@@ -243,7 +244,8 @@ def run(source_dsn, restore_dsn, work_directory, drive, *, temporary_session=Fal
     progress('remote-restore')
     with _traffic_phase('remote-restore', segments=result.get('tables')):
         receipt = archive.restore_check(downloaded, checksum, restore_dsn, temporary_session=temporary_session)
-    receipt.update(restoreIsolation=isolation, restoreTargetPolicy=target_policy,
+    receipt.update(archiveZipBytes=zip_bytes, archiveZipReserveBytes=archive.MAX_BYTES-zip_bytes,
+        compactSegments=result.get('compactSegments', 0), restoreIsolation=isolation, restoreTargetPolicy=target_policy,
         driveFileId=file_id, driveFolderId=getattr(drive, 'folder_id', FOLDER_ID),
         remoteDownloadVerified=True, driveQuotaBefore=quota,
         encryptionVerified=encrypted,
