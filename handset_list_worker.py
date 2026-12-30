@@ -679,6 +679,33 @@ def persist_parsed(connect,batch,parsed,sleep=time.sleep):
             sleep(.25*(2**attempt))
 
 
+def review_empty_reasons(previous, parsed):
+    """Explain legacy gaps without changing acceptance, captured identities or images."""
+    import copy
+    result=copy.deepcopy(previous)
+    result['reasonReview']='unresolved'
+    rows=result.get('products',[])
+    fresh=parsed.get('products',[])
+    if not rows or len(rows)!=len(fresh):
+        return result
+    def identity(row):
+        return row.get('isin'),row.get('images'),row.get('complete')
+    if any(identity(a)!=identity(b) for a,b in zip(rows,fresh)):
+        return result
+    allowed={'row-format','direction','ko','strike','ratio','venue','currency'}
+    allowed.update(key+'-conflict' for key in
+                   ('direction','issuer','ko','strike','ratio','venue','currency','maturity','leverage'))
+    for row,new in zip(rows,fresh):
+        if row.get('complete') is not False or row.get('unverifiedFields')!=[]:
+            continue
+        reasons=new.get('unverifiedFields')
+        if isinstance(reasons,list) and reasons and all(isinstance(x,str) and x in allowed for x in reasons):
+            row['unverifiedFields']=sorted(set(reasons))
+    if all(r.get('complete') or r.get('unverifiedFields') for r in rows):
+        result['reasonReview']='explained'
+    return result
+
+
 def save_phone_product_coverage(conn):
     """Annotate an incomplete private receipt from its own handset text only."""
     row=conn.execute("""SELECT i.batch_id,
@@ -686,20 +713,29 @@ def save_phone_product_coverage(conn):
                  'appText',img->'appText','localOcr',img->'localOcr',
                  'duplicate', n=4 AND img->>'png'=(i.payload->'images'->2->>'png'))
                  ORDER BY n) FROM jsonb_array_elements(i.payload->'images')
-                 WITH ORDINALITY AS source(img,n))
+                 WITH ORDINALITY AS source(img,n)),
+            i.import_receipt->'productCoverage'
             FROM bob_android_list_images i JOIN bob_android_diagnostic_devices d USING(token_hash)
             WHERE NOT d.revoked AND d.expires_at>now() AND i.created_at>now()-interval '24 hours'
             AND i.import_receipt->>'reason'='PHONE_LIST_RECAPTURE_REQUIRED'
             AND i.import_receipt->'verificationCounts'->>'reason'='incomplete'
-            AND NOT (i.import_receipt ? 'productCoverage')
+            AND (NOT (i.import_receipt ? 'productCoverage') OR (
+                i.import_receipt->>'stage'='read-failed'
+                AND i.import_receipt#>>'{productCoverage,version}'='1'
+                AND NOT (i.import_receipt->'productCoverage' ? 'reasonReview')
+                AND jsonb_path_exists(i.import_receipt,
+                    '$.productCoverage.products[*] ? (@.complete == false && @.unverifiedFields.type() == "array" && @.unverifiedFields.size() == 0)')))
             ORDER BY i.created_at DESC LIMIT 1 FOR UPDATE OF i SKIP LOCKED""").fetchone()
     if not row:return
-    batch,images=row
+    batch,images,*old=row
+    previous=old[0] if old else None
     import evaluator_runtime
     result=evaluator_runtime.run(['node',str(Path(__file__).with_name('handset_list_parse.js'))],
         input=json.dumps({'mode':'product-coverage','images':images}),text=True,
         capture_output=True,timeout=20,check=True)
     coverage=json.loads(result.stdout)
+    if previous is not None:
+        coverage=review_empty_reasons(previous,coverage)
     conn.execute("""UPDATE bob_android_list_images SET import_receipt=
         jsonb_set(import_receipt,'{productCoverage}',%s::jsonb)
         WHERE batch_id=%s""",(json.dumps(coverage),batch))
