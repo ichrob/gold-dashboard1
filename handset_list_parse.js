@@ -356,16 +356,28 @@ function productCoverage(images) {
    if(!product.images.includes(index+1))product.images.push(index+1);
    product.complete ||= verified.has(id);
    if(!product.complete) {
-    const fields=new Set(product.unverifiedFields||[]);
+    const fields=new Set(product.unverifiedFields||[]), reads=[];
     for(const pass of passes) {
      const raw=pass[i];
      const row=b.parseDegiroListRow(local?normalizeLayout(normalizeLocalOcrLabels(raw)):raw);
      if(!row) { fields.add('row-format');continue; }
+     reads.push(row);
      if(!row.direction)fields.add('direction');
      for(const key of ['ko','strike','ratio','venue','currency']) {
       if(!row.listRow[key])fields.add(key);
      }
     }
+    // A pair may contain every field yet disagree. Never feed a disagreement
+    // to recoverRatio as if the ratio were merely absent.
+    if(!fields.size&&reads.length===2) {
+     const [a,c]=reads;
+     if(a.direction&&c.direction&&a.direction!==c.direction)fields.add('direction-conflict');
+     for(const key of ['issuer','ko','strike','ratio','venue','currency','maturity','leverage']) {
+      const left=a.listRow[key],right=c.listRow[key];
+      if(left!=null&&right!=null&&left!==right)fields.add(key+'-conflict');
+     }
+    }
+    if(!fields.size)fields.add('row-format');
     product.unverifiedFields=[...fields];
    } else delete product.unverifiedFields;
    products.set(id,product);
