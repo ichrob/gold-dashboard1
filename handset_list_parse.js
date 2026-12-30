@@ -236,7 +236,38 @@ function recoverRatio(product, images, proof) {
  }
  return result;
 }
-function parse(images,at,appSources=[],localSources=[],phoneRows=[],issuerExclusions={},remoteSources=[]){
+// Third observation resolves a *single* conflicting field only. No quote,
+// timestamp renewal, broker authorization or synthetic second optical pass.
+function reviewedBarrier(product,images,review,at){
+ if(!review||product.images.length!==1||product.unverifiedFields?.length!==1||
+    product.unverifiedFields[0]!=='ko-conflict'||!Number.isFinite(Date.parse(at))||
+    !Number.isFinite(Date.parse(review.observed))||Date.parse(at)>Date.parse(review.observed)||
+    new Date(at).toISOString().slice(0,10)!==review.observed.slice(0,10))return null;
+ const n=product.images[0],local=images[n-1]?.localOcr;
+ if(!local||!localOcrImage(local))return null;
+ const i=local.expectedIsins.indexOf(product.isin);
+ if(i<0)return null;
+ const rows=local.passes.map(pass=>b.parseDegiroListRow(normalizeLayout(normalizeLocalOcrLabels(pass[i]))));
+ if(rows.some(r=>!r||r.isin!==product.isin||!r.listRow.complete||r.listRow.issuer!=='SG'||
+    r.direction!=='LONG'||r.listRow.currency!=='EUR'||!/unlimited|open[ -]?end/i.test(r.name)||
+    !/^Soci[eé]t[eé] G[eé]n[eé]rale OTC$/i.test(r.listRow.venue)))return null;
+ const [a,c]=rows.map(r=>r.listRow);
+ if(a.ko===c.ko||['strike','ratioDivisor','venue','maturity'].some(k=>a[k]!==c[k]))return null;
+ const chosen=rows.filter(r=>{
+  const f=r.listRow;
+  const evidence=[review.batch,review.observed,r.isin,f.issuer,r.direction,f.currency,
+                  f.ko,f.strike,f.ratioDivisor];
+  return require('node:crypto').createHash('sha256').update(JSON.stringify(evidence)).digest('hex')===review.digest;
+ });
+ if(chosen.length!==1)return null;
+ const row=chosen[0];
+ Object.assign(row.listRow,{crossChecked:false,ownerTermsAt:review.observed,
+   source:'DEGIRO-Listenbild mit separatem Detailabgleich',imageReference:'DEGIRO-TOP10-'+n+'.png',
+   extractionMethod:'paired-ocr-owner-detail',isExecutableQuote:false,leverage:null,dailyPercent:null});
+ row.leverage='';
+ return row;
+}
+function parse(images,at,appSources=[],localSources=[],phoneRows=[],issuerExclusions={},remoteSources=[],review=null){
  const items=new Map();
  for(const [index,passes] of images.entries()){
   const parsedPasses=localSources[index]?passes.map(pass=>pass.split('\n').map(normalizeLocalOcrLabels).join('\n')):passes;
@@ -274,6 +305,10 @@ function parse(images,at,appSources=[],localSources=[],phoneRows=[],issuerExclus
    for(const product of observed){
     if(items.has(product.isin))continue;
     const proof=issuerExclusions[product.isin];
+    if(review && items.size===9 && !['factor','knocked_out'].includes(proof?.reason)){
+     const resolved=reviewedBarrier(product,phoneRows,review,at);
+     if(resolved){items.set(product.isin,resolved);continue;}
+    }
     if(proof?.reason==='verified-ratio'){
      const row=recoverRatio(product,phoneRows,proof);
      if(row)items.set(product.isin,row);
@@ -386,4 +421,4 @@ function productCoverage(images) {
  return {version:1,products:[...products.values()]};
 }
 module.exports={productCoverage,normalizeLocalOcrLabels,canonicalLocalOcrIdentity,parse,diagnose,normalizeLayout,appImage,localOcrImage,nativeImage,complementImage,complementEligible};
-if(require.main===module){try{const x=JSON.parse(fs.readFileSync(0,'utf8'));process.stdout.write(JSON.stringify(x.mode==='product-coverage'?productCoverage(x.images):x.mode==='prepare-app'?x.images.map(i=>appImage(i.appText)||localOcrImage(i.localOcr)):x.mode==='prepare-native'?nativeImage(x.passes):x.mode==='complement'?complementImage(x.phone,x.native):x.mode==='complement-eligible'?complementEligible(x.phone):x.mode==='diagnose'?diagnose(x.images,x.appSources,x.localSources):parse(x.images,x.at,x.appSources,x.localSources,x.phoneRows,x.issuerExclusions,x.remoteSources)));}catch(e){process.stderr.write('List verification failed\n');process.exitCode=1;}}
+if(require.main===module){try{const x=JSON.parse(fs.readFileSync(0,'utf8'));process.stdout.write(JSON.stringify(x.mode==='product-coverage'?productCoverage(x.images):x.mode==='prepare-app'?x.images.map(i=>appImage(i.appText)||localOcrImage(i.localOcr)):x.mode==='prepare-native'?nativeImage(x.passes):x.mode==='complement'?complementImage(x.phone,x.native):x.mode==='complement-eligible'?complementEligible(x.phone):x.mode==='diagnose'?diagnose(x.images,x.appSources,x.localSources):parse(x.images,x.at,x.appSources,x.localSources,x.phoneRows,x.issuerExclusions,x.remoteSources,x.review)));}catch(e){process.stderr.write('List verification failed\n');process.exitCode=1;}}
