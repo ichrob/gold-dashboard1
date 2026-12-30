@@ -159,10 +159,35 @@ def parse_sg(product, points, isin, currency, now=None):
 
 
 class _CellLabels(HTMLParser):
-    def handle_starttag(self, tag, attrs):
-        self.labels = [v for k,v in attrs if k == 'data-label']
+    """Parse one quote row without trusting attribute spelling or order."""
+    def __init__(self):
+        super().__init__(convert_charrefs=True)
+        self.cells = {}
+        self._label = None
+        self._chunks = []
 
-    labels = ()
+    def handle_starttag(self, tag, attrs):
+        if tag.lower() not in ('td', 'th'):
+            return
+        labels = [value for key, value in attrs if key.lower() == 'data-label']
+        if len(labels) > 1:
+            raise ValueError('Ambiguous quote row')
+        if labels:
+            label = labels[0]
+            if label in self.cells:
+                raise ValueError('Ambiguous quote row')
+            self._label = label
+            self._chunks = []
+
+    def handle_data(self, data):
+        if self._label is not None:
+            self._chunks.append(data)
+
+    def handle_endtag(self, tag):
+        if tag.lower() in ('td', 'th') and self._label is not None:
+            self.cells[self._label] = ''.join(self._chunks)
+            self._label = None
+            self._chunks = []
 
 
 def _same_venue_eur(text, venue):
@@ -201,12 +226,11 @@ def parse_comdirect(html, isin, currency, issuer, now=None, primary=None):
              and direct.get('currency')==currency and direct.get('ended') is False
              and direct.get('kind')==('issuer-chart' if issuer=='Société Générale' else 'issuer-bid-ask'))
     found = []
-    for row in re.findall(r'<tr\b[^>]*>(.*?)</tr>',html,re.S|re.I):
-        cells = {}
-        for label,value in re.findall(r'<t[dh]\b[^>]*data-label="([^"]+)"[^>]*>(.*?)</t[dh]>',row,re.S|re.I):
-            if label in cells:
-                raise ValueError('Ambiguous quote row')
-            cells[label]=plain(value)
+    for row in re.findall(r'<tr\\b[^>]*>(.*?)</tr>',html,re.S|re.I):
+        parser = _CellLabels()
+        parser.feed(row)
+        parser.close()
+        cells = {label: plain(value) for label, value in parser.cells.items()}
         if cells.get('LiveTrading')!=venue:
             continue
         prices=[]
