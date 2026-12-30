@@ -4,6 +4,7 @@ This module cannot approve a product, estimate a quote, or access a broker.
 SG chart points remain chart observations, never executable bid/ask evidence.
 """
 import copy
+from html.parser import HTMLParser
 from datetime import datetime, timezone
 from decimal import Decimal
 import json
@@ -157,13 +158,20 @@ def parse_sg(product, points, isin, currency, now=None):
     return freshness(q, now)
 
 
+class _CellLabels(HTMLParser):
+    def handle_starttag(self, tag, attrs):
+        self.labels = [v for k,v in attrs if k == 'data-label']
+
+    labels = ()
+
+
 def _same_venue_eur(text, venue):
     # Only the selected issuer venue is relevant. A Stuttgart/Frankfurt
     # price, the underlying or a portfolio currency cannot prove this.
     if text.count('Kursdaten ') != 1:
         return False
     block = text.partition('Kursdaten ')[2].partition('Stammdaten ')[0]
-    if not block.startswith('Börse '+venue+' Geld '):
+    if block.count('Börse ') != 1 or not block.startswith('Börse '+venue+' Geld '):
         return False
     return re.findall(r'\bAktuell\s+(?:[A-Z]\s+)?[0-9.,]+\s*([A-Z]{3})\b',block)==['EUR']
 

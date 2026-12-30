@@ -965,7 +965,12 @@ def observation_tick(observe=None):
     keys = (keys[start:]+keys[:start])[:10]
     def read(key):
         try:
-            value = observe(candidates[key])
+            # Share source data only. Keep chart routing hints but no account prices.
+            candidate = dict(candidates[key])
+            prior = candidate.get('issuerObservation') or {}
+            candidate['issuerObservation'] = {k:prior[k] for k in
+                ('isin','currency','kind','code','canonicalChart','current') if k in prior}
+            value = observe(candidate)
             if value.get('isin') != key[0] or value.get('currency') != key[1]:
                 raise ValueError()
             return key, holding_quotes.freshness(value)
@@ -990,6 +995,8 @@ def observation_tick(observe=None):
                     if p.get('csvLinkConflict'):
                         q=dict(isin=p.get('isin'),currency=p.get('currency'),observedAt=utcnow(),
                                identityVerified=False,code='IDENTITY_CONFLICT',current=False)
+                    else:
+                        q = holding_quotes._retain_pair(p, q)
                     valid = bool(q.get('current'))
                     p['issuerObservation'] = dict(q,holdingWatch={
                         'checkedAt':utcnow(),

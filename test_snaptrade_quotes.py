@@ -309,3 +309,44 @@ class MonitorProjectionTests(unittest.TestCase):
         self.assertEqual(out['currentBidOnly'],0)
         self.assertEqual(out['checkedWithin90s'],0)
         self.assertEqual(out['secondaryGaps'],{'UNKNOWN':1})
+
+
+class HoldingIsolationTests(unittest.TestCase):
+    def test_venue_scope(self):
+        prefix='Kursdaten Börse LT Societe Generale Geld 1 Brief 2 '
+        self.assertFalse(q._same_venue_eur(prefix+'Börse Stuttgart Geld 1 Brief 2 Aktuell 1 EUR Stammdaten X','LT Societe Generale'))
+
+    def test_attribute_variants(self):
+        html=Path('test_fixtures/comdirect_sg_quote.html').read_text()
+        now=datetime.fromisoformat('2026-10-13T19:59:10+00:00')
+        def parse(h):
+            return q.parse_comdirect(h,SG_ISIN,'EUR','Société Générale',now)
+        changed=html.replace('data-label="LiveTrading"','data-label = "LiveTrading"')
+        self.assertTrue(parse(changed)['current'])
+        with self.assertRaises(ValueError):
+            parse(changed+html)
+        with self.assertRaises(ValueError):
+            parse(html.replace('data-label="LiveTrading"','data-label="Other" data-label="LiveTrading"'))
+
+    def test_same_key_separate_prior_pairs(self):
+        old=copy.deepcopy(b._STATE)
+        try:
+            now=datetime.now(timezone.utc)
+            at=now.isoformat()
+            earlier=(now-timedelta(hours=2)).isoformat()
+            p=dict(isin=SG_ISIN,currency='EUR',name='SG Test')
+            pair=dict(isin=SG_ISIN,currency='EUR',kind='issuer-chart',source='issuer',
+                identityVerified=True,bid='1',ask='2',bidAt=at,askAt=at,ended=False)
+            for first in (True,False):
+                rows=[dict(p,issuerObservation=pair),dict(p)]
+                calls=[]
+                def reader(pos):
+                    calls.append(1)
+                    return q._retain_pair(pos,q.freshness(dict(pair,bidAt=earlier,askAt=earlier)))
+                b._STATE.update(snapshot={'accounts':[{'positions':[r]} for r in (rows if first else rows[::-1])]})
+                b.observation_tick(reader)
+                self.assertEqual(len(calls),1)
+                self.assertEqual([r['issuerObservation']['current'] for r in rows],[True,False])
+                self.assertEqual(rows[0]['issuerObservation']['bidAt'],at)
+        finally:
+            b._STATE.clear();b._STATE.update(old)
