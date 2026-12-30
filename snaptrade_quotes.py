@@ -149,12 +149,15 @@ def parse_sg(product, points, isin, currency, now=None):
     for point in points:
         at = stamp(point.get('Date'))
         bid, ask = decimal(point.get('Bid')), decimal(point.get('Ask'))
-        if not at or bid is None or ask is None or bid<=0 or ask<bid or (previous and at<previous):
+        # SG explicitly uses zero ask for an unavailable brief side.
+        if (not at or bid is None or ask is None or bid<=0 or ask<0
+                or (ask>0 and ask<bid) or (previous and at<previous)):
             raise ValueError('Invalid chart point')
         previous = at
     if points:
         # This is the point's original shared timestamp, not a request clock.
-        q.update(bid=str(bid), ask=str(ask), bidAt=at, askAt=at)
+        q.update(bid=str(bid), ask=str(ask) if ask>0 else None,
+                 bidAt=at, askAt=at if ask>0 else None)
     return freshness(q, now)
 
 
