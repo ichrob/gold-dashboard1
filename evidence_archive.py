@@ -346,7 +346,19 @@ def restored_study_rows(items):
     return result
 
 
-def restore_check(archive, expected_sha256, restore_dsn, *, temporary_session=False):
+def _journal_witness(conn, relation, previous):
+    """Keep the oldest 500 full-row digests across verified temporary segments."""
+    from psycopg import sql
+    # Same binary record representation as the retention guard. Never hash
+    # COPY text, a subset of fields, or the source table after the snapshot.
+    query = sql.SQL("""SELECT recorded_at, encode(sha256(record_send(r)), 'hex')
+                       FROM pg_temp.{} AS r ORDER BY recorded_at, id LIMIT 500"""
+                    ).format(sql.Identifier(relation))
+    candidates = conn.execute(query).fetchall()
+    return heapq.nsmallest(500, previous + candidates)
+
+
+def restore_check(archive, expected_sha256, restore_dsn, *, temporary_session=False, journal_witness=False):
     import psycopg
     from psycopg import sql
     if digest(archive) != expected_sha256:
@@ -365,6 +377,9 @@ def restore_check(archive, expected_sha256, restore_dsn, *, temporary_session=Fa
         manifest = json.loads(manifest_bytes)
         if manifest.get('version') != VERSION or not manifest.get('tables'):
             raise ValueError('Invalid archive manifest')
+        witness = []
+        collect = (journal_witness is True and not temporary_session
+                   and manifest.get('sourceSchema') == 'public')
         with psycopg.connect(restore_dsn, connect_timeout=5,
                              options='-c statement_timeout=120000 -c lock_timeout=3000 '
                                      '-c work_mem=2048 -c maintenance_work_mem=16384 '
@@ -401,6 +416,14 @@ def restore_check(archive, expected_sha256, restore_dsn, *, temporary_session=Fa
                     restored = copy_out(conn, copy_query('pg_temp', name, [c[0] for c in item['columns']]), sink, SEGMENT_BYTES)
                 if restored != {k:item[k] for k in ('bytes','rows','sha256')}:
                     raise ValueError('Restored PostgreSQL values differ from original export')
+                if collect and item['name'] == 'bob_diagnostic_history':
+                    # A failed optional witness must not invalidate an otherwise
+                    # verified backup, nor yield partial coverage.
+                    try:
+                        witness = _journal_witness(conn, name, witness)
+                    except (psycopg.Error, ValueError, TypeError, OverflowError):
+                        collect = False
+                        witness = []
                 conn.rollback()  # Release all objects and disk for this segment.
     # Include only tables actually restored, so a missing table in an older
     # snapshot remains distinguishable from an archived table with zero rows.
@@ -411,6 +434,7 @@ def restore_check(archive, expected_sha256, restore_dsn, *, temporary_session=Fa
             research_rows[name] = research_rows.get(name, 0) + item['rows']
     return dict(version=VERSION, archiveSha256=expected_sha256, manifestSha256=manifest_sha256,
                 restoreVerified=True,
+                **({'restoredJournalRowSha256': [h for _, h in witness]} if witness else {}),
                 restoredResearchRows=research_rows,
                 restoredStudyRows=restored_study_rows(manifest['tables']),
                 studyArchiveSnapshotAt=manifest['createdAt'],
