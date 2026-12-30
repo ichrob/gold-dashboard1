@@ -83,3 +83,34 @@ for (const [from,to,reason] of [['2166','2167','ko-conflict'],['Bv 10','Bv 100',
 }
 const unmatched={appText:{before:[plain],after:[plain+' ']}};
 assert.deepEqual(productCoverage([unmatched]).products[0].unverifiedFields,['row-format']);
+
+// No detail observation can create a product absent from the original pair.
+{
+ const expectedIsins=ids.slice(0,4);
+ const first=expectedIsins.map(x=>plain.replace(id,x));
+ const second=first.slice();second[2]=second[2].replace('2166','2168');
+ const localOcr={expectedIsins,passes:[first,second]};
+ const rest=ids.slice(4).map(x=>plain.replace(id,x));
+ const appText={before:rest,after:rest};
+ const observed='2026-11-22T19:30Z',batch='a'.repeat(32);
+ const digest=require('node:crypto').createHash('sha256').update(JSON.stringify(
+   [batch,observed,ids[2],'SG','LONG','EUR',2166,2126.05,10])).digest('hex');
+ const review={batch,observed,digest};
+ const run=(proof,at=captureAt,exclusions={})=>parse([localOcrImage(localOcr),appImage(appText)],at,
+   [false,true],[true,false],[{localOcr},{appText}],exclusions,[],proof);
+ assert.throws(()=>run(null));
+ for(const change of [{batch:'b'.repeat(32)},{digest:'0'.repeat(64)},{observed:'2026-11-22T19:21Z'}])
+  assert.throws(()=>run({...review,...change}));
+ assert.throws(()=>run(review,'2026-11-21T19:22:00Z'));
+ const good=run(review);
+ assert.equal(good.items.length,10);
+ assert.equal(good.items[2].listRow.ownerTermsAt,observed);
+ assert.equal(good.items[2].listRow.crossChecked,false);
+ assert.equal(good.evidence.products[2].ko,2166);
+ assert.equal(good.evidence.products[2].quote,null);
+ assert.equal(good.evidence.products[2].listVenueEvidence,null);
+ assert.equal(good.evidence.listUploadedAt,captureAt);
+ assert.equal(run(review,captureAt,{[ids[2]]:{reason:'knocked_out'}}).items[2].listRow.excluded,true);
+ second[2]=second[2].replace('2126.05','2127.05');
+ assert.throws(()=>run(review));
+}

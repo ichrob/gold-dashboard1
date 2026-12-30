@@ -503,8 +503,10 @@ def _process(payload,at,*,progress=None,save_progress=None):
         if mode:data['mode']=mode
         else:
             data['at']=at
-            if phone_only and payload.get('_issuerExclusions'):
-                data['issuerExclusions']=payload['_issuerExclusions']
+            if phone_only and payload.get('_termsReview'):
+                data['review']=payload['_termsReview']
+            if phone_only and (payload.get('_issuerExclusions') or data.get('review')):
+                data['issuerExclusions']=payload.get('_issuerExclusions',{})
                 data['phoneRows']=[{k:image[k] for k in ('localOcr','appText') if k in image}
                     if index not in repeated_footer else {} for index,image in enumerate(payload['images'])]
         return evaluator_runtime.run(
@@ -664,6 +666,8 @@ def persist_parsed(connect,batch,parsed,sleep=time.sleep):
                 excluded=[{'isin':item['isin'],**item['listRow']['issuerProof']}
                           for item in parsed['items'] if item.get('listRow',{}).get('issuerProof')]
                 if excluded:receipt['issuerExclusions']=excluded
+                if any(p.get('listRow',{}).get('ownerTermsAt') for p in parsed['items']):
+                    receipt['termsReview']='matched-owner-screen'
                 route=bounded_recognition_route(parsed.get('recognitionRoute'))
                 if route is not None: receipt['recognitionRoute']=route
                 conn.execute('UPDATE bob_android_list_images SET parsed_items=%s::jsonb,import_receipt=%s::jsonb,ocr_progress=NULL WHERE batch_id=%s',(json.dumps(parsed['items']),json.dumps(receipt),batch))
@@ -777,7 +781,28 @@ def issuer_list_exclusions(conn, captured_at):
     return exclusions
 
 
+def private_terms_review():
+    """One same-day owner comparison. No raw screen values in configuration."""
+    from datetime import datetime, timezone
+    import re
+    if os.environ.get('RENDER')!='true':
+        return None
+    parts=os.environ.get('BOB_LIST_TERMS_REVIEW','').split('|')
+    if (len(parts)!=3 or not re.fullmatch('[0-9a-f]{32}',parts[0])
+            or not re.fullmatch('[0-9a-f]{64}',parts[2])):
+        return None
+    try:
+        stamp=datetime.strptime(parts[1],'%Y-%m-%dT%H:%MZ').replace(tzinfo=timezone.utc)
+    except ValueError:
+        return None
+    now=datetime.now(timezone.utc)
+    if stamp.date()!=now.date() or stamp>now:
+        return None
+    return dict(batch=parts[0],observed=parts[1],digest=parts[2])
+
+
 def tick(connect,runner=process):
+    review=private_terms_review() if runner is process else None
     observe("checking")
     with connect() as conn:
         # A process killed during OCR cannot write its failure receipt. End the
@@ -797,6 +822,15 @@ def tick(connect,runner=process):
             WHERE NOT d.revoked AND d.expires_at>now() AND i.created_at>now()-interval '24 hours'
             AND COALESCE(i.import_receipt->>'stage','') NOT IN ('synced','superseded')
             AND (COALESCE(i.import_receipt->>'reason','') <> 'PHONE_LIST_RECAPTURE_REQUIRED'
+                OR (i.batch_id=%s AND i.processing_attempts=1
+                    AND i.import_receipt->>'stage'='read-failed'
+                    AND i.import_receipt->>'error'='ListVerificationError'
+                    AND i.import_receipt#>>'{verificationCounts,uniqueRows}'='9'
+                    AND i.import_receipt#>>'{verificationCounts,conflictingRows}'='0'
+                    AND i.import_receipt#>'{productCoverage,products}' @>
+                        '[{"complete":false,"unverifiedFields":["ko-conflict"]}]'::jsonb
+                    AND NOT EXISTS (SELECT 1 FROM bob_android_list_images newer
+                        WHERE newer.token_hash=i.token_hash AND newer.created_at>i.created_at))
                 OR (%s AND i.processing_attempts<=2 AND i.created_at>now()-interval '3 hours'
                     AND i.import_receipt->>'stage'='read-failed'
                     AND i.import_receipt->>'error'='ListVerificationError'
@@ -827,7 +861,7 @@ def tick(connect,runner=process):
                 OR (i.import_receipt->>'stage'='read-failed'
                     AND i.import_receipt->>'error'='ListVerificationError'
                     AND i.processing_at<now()-interval '30 seconds'))
-            ORDER BY i.created_at DESC LIMIT 1 FOR UPDATE OF i SKIP LOCKED""",(os.environ.get('RENDER')=='true',)).fetchone()
+            ORDER BY i.created_at DESC LIMIT 1 FOR UPDATE OF i SKIP LOCKED""",(review["batch"] if review else None,os.environ.get('RENDER')=='true')).fetchone()
         if not row:
             if os.environ.get("RENDER")=="true" and runner is process:
                 save_phone_product_coverage(conn)
@@ -872,6 +906,10 @@ def tick(connect,runner=process):
                 payload=android_image_readthrough.materialize(
                     evidence_conn,batch,payload)
         request=dict(payload)
+        request.pop('_termsReview',None)
+        if (review and review['batch']==batch and attempts==1
+                and (previous or {}).get('reason')=='PHONE_LIST_RECAPTURE_REQUIRED'):
+            request['_termsReview']=review
         if runner is process and os.environ.get("RENDER")=="true":
             with connect() as conn:
                 request["_issuerExclusions"]=issuer_list_exclusions(conn,payload["images"][-1]["at"])
