@@ -84,4 +84,48 @@ class MorningListResumePolicyTest {
         assertEquals(MorningListResumePolicy.Mode.NEW_LIST,policy.mode(3*minute,-1))
         assertEquals(MorningListResumePolicy.Mode.NEW_LIST,policy.mode(60*minute,3))
     }
+
+    @Test fun allowOneBoundedReceiptInsteadOfReupload() {
+        fun allow(age:Long,received:Boolean=true,failed:Boolean=true,attempted:Boolean=false) =
+            policy.mayReconcile(age,received,failed,attempted)
+        assertTrue(allow(16*60*minute))
+        assertTrue(allow(24*60*minute))
+        assertFalse(allow(24*60*minute+1))
+        assertFalse(allow(-1))
+        assertFalse(allow(14*minute))
+        assertFalse(allow(25*minute,received=false))
+        assertFalse(allow(25*minute,failed=false))
+        assertFalse(allow(25*minute,attempted=true))
+    }
+
+    @Test fun requireBothBatchIdsAndTenRows() {
+        val id="a".repeat(32)
+        fun ok(outer:String?=id,inner:String?=id,accepted:Boolean=true,
+               stage:String?="synced",count:Any?=10) =
+            policy.confirmed(id,outer,inner,accepted,stage,count)
+        assertTrue(ok())
+        assertFalse(ok(outer="b".repeat(32)))
+        assertFalse(ok(inner="b".repeat(32)))
+        assertFalse(ok(inner=null))
+        assertFalse(ok(accepted=false))
+        assertFalse(ok(stage="superseded"))
+        assertFalse(ok(stage="read-failed"))
+        assertFalse(ok(count=9))
+        assertFalse(ok(count="10"))
+        assertFalse(ok(count=null))
+    }
+    @Test fun localResearchNeverBecomesAnUploadOrAnAcknowledgement() {
+        val preview = """{"researchOnly":true,"listSource":"unverified-local-gold-preview"}"""
+        val records = mapOf(RunOutbox.CURRENT to preview,RunOutbox.RESUME to preview,
+            RunOutbox.PREFIX+"local" to preview,RunOutbox.PREFIX+"unknown" to "{",
+            RunOutbox.PREFIX+"normal" to """{"listBatchId":"expected"}""")
+        val d = MorningReadRun.deliveryCounts(records)
+        assertFalse(d.getBoolean("currentPending"))
+        assertFalse(d.getBoolean("currentConfirmed"))
+        assertEquals(2,d.getInt("archivedPending"))
+        assertEquals(3,RunOutbox.archivedPending(records))
+        assertFalse(MorningReadRun.deliveryCounts(records-RunOutbox.CURRENT).getBoolean("currentConfirmed"))
+        assertTrue(MorningReadRun.deliveryCounts(mapOf(RunOutbox.CURRENT to "bad")).getBoolean("currentPending"))
+        assertTrue(MorningReadRun.deliveryCounts(mapOf(RunOutbox.RESUME to "{}")).getBoolean("currentConfirmed"))
+    }
 }

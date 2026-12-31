@@ -185,6 +185,17 @@ internal object MorningListDelivery {
         val mode=MorningListResumePolicy.mode(age,body.optInt("resumeCount"),
             body.optBoolean("verificationFailed",false),
             body.optBoolean("receiptUnconfirmed",false))
+        if (mode == MorningListResumePolicy.Mode.NEW_LIST &&
+            MorningListResumePolicy.mayReconcile(age,body.opt("serverReceived")==true,
+                body.opt("verificationFailed")==true,body.has("lateReceiptChecked")) &&
+            body.optString("batchId").matches(Regex("[a-f0-9]{32}")) &&
+            PhoneRemote.active() && PhoneDiagnostics.paired(c)) {
+            // Persist the single-use guard before asynchronous work. No image
+            // upload, polling loop, broker navigation or old detail promotion.
+            body.put("lateReceiptChecked",true)
+            start(c,body,receiptOnly=true,resumeSavedCapture=true)
+            return true
+        }
         if(mode==MorningListResumePolicy.Mode.NEW_LIST) {
             val batch=body.optString("batchId")
             if(!batch.matches(Regex("[a-f0-9]{32}"))) return false
@@ -209,6 +220,8 @@ internal object MorningListDelivery {
         val id=++generation;val session=PhoneRemote.sessionId();val batch=body.getString("batchId")
         status(c,if(receiptOnly) "Gespeicherte Goldliste · nur Serverbestätigung prüfen."
             else "Listenbilder gespeichert · Übertragung und Serverprüfung laufen.")
+        val late = receiptOnly && resumeSavedCapture && body.opt("lateReceiptChecked")==true
+        val owner = if(late) PhoneDiagnostics.reserveDetailSession(c) else null
         fun poll(attempt:Int,uploaded:Boolean) {
             if(id!=generation)return
             network.execute {
@@ -220,7 +233,10 @@ internal object MorningListDelivery {
                         // handset, never enter the authenticated 10-row API.
                         remove("localCandidates")
                     }) }
-                    PhoneDiagnostics.listStatus(c,JSONObject().put("batchId",batch))
+                    if(late) {
+                        check(owner!=null && PhoneRemote.active() && PhoneRemote.sessionId()==session)
+                        PhoneDiagnostics.listStatus(c,JSONObject().put("batchId",batch),owner)
+                    } else PhoneDiagnostics.listStatus(c,JSONObject().put("batchId",batch))
                 }
                 handler.post {
                     if(id!=generation)return@post
@@ -239,6 +255,30 @@ internal object MorningListDelivery {
                         return@post
                     }
                     val response=result.getOrNull();val receipt=response?.optJSONObject("import")
+                    if(late) {
+                        waiting=false
+                        if(!PhoneRemote.active() || PhoneRemote.sessionId()!=session) return@post
+                        val matches = MorningListResumePolicy.confirmed(batch,response?.optString("batchId"),
+                            receipt?.optString("batchId"),response?.opt("ok")==true,
+                            receipt?.optString("stage"),receipt?.opt("count"))
+                        val captured=runCatching { Instant.parse(body.getJSONArray("images")
+                            .getJSONObject(0).getString("at")).toEpochMilli() }.getOrNull()
+                        if(!matches || owner==null || captured==null ||
+                            (System.currentTimeMillis()-captured) !in 0L..86400000L ||
+                            !PhoneDiagnostics.detailSessionCurrent(c,owner)) {
+                            status(c,"Keine passende nachträgliche Listenbestätigung. Original bleibt erhalten. Nächster Start liest neu ein.")
+                            PhoneRemote.stop(c,"LIST_UPLOAD_FAILED")
+                            return@post
+                        }
+                        val ids=response?.optJSONArray("detailIsins")
+                        val plan=ids?.let { list -> SelectiveDetailPlan.parse(response?.optJSONArray("detailPlan"),
+                            (0 until list.length()).map { list.optString(it) }) }
+                        if(!finishArchive(c,body,batch,"confirmed")) return@post
+                        ProductRereadMarks.rememberPlan(c,batch,body,plan)
+                        status(c,"Frühere Goldliste mit 10 Produkten nachträglich bestätigt. Lokale Recherche bleibt getrennt. Für neue Kurse erneut starten.")
+                        PhoneRemote.stop(c,"COMPLETE")
+                        return@post
+                    }
                     if(response?.optString("batchId")==batch && receipt?.optString("stage")=="synced" && receipt.optInt("count")==10) {
                         if(!finishArchive(c,body,batch,"confirmed")) return@post
                         val ids=response.optJSONArray("detailIsins")

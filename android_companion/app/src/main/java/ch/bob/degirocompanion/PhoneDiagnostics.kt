@@ -361,7 +361,7 @@ internal object PhoneDiagnostics {
             .put("observedAt",Instant.now().toString()).put("appVersionCode",c.packageManager.getPackageInfo(c.packageName,0).versionCode)
             .put("serviceEnabled",active).put("serviceConnectedInProcess",ProductReadDiagnostics.connected)
             .put("textAccess",ProductReadDiagnostics.canRead).put("windowAccess",ProductReadDiagnostics.windowAccess)
-            .put("running",MorningReadRun.running || GoldSearchRun.running).put("pendingRun",MorningReadRun.pending(c)!=null)
+            .put("running",MorningReadRun.running || GoldSearchRun.running)
             .put("lastCode",p.getString("lastCode","NONE"))
             .put("lastEventAt",p.getString("lastEventAt",null)?.takeIf { it.isNotBlank() } ?: JSONObject.NULL)
             .also { report ->
@@ -373,7 +373,10 @@ internal object PhoneDiagnostics {
                             report.put("formTest",event)
                     }
                 }
-                report.put("runDelivery",MorningReadRun.deliveryDiagnostic(c))
+                val delivery = MorningReadRun.deliveryDiagnostic(c)
+                report.put("runDelivery",delivery)
+                    .put("pendingRun",delivery.getBoolean("currentPending") ||
+                        delivery.getInt("archivedPending") > 0)
                 // Piggyback on existing paired snapshots; never schedule extra uploads.
                 runCatching { NativeResearchSchedule.diagnostic(c) }.getOrNull()?.let {
                     report.put("nativeResearch", it)

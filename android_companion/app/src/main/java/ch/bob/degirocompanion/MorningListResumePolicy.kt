@@ -27,6 +27,16 @@ internal object MorningListResumePolicy {
             (!matchingBatch || stage.isNullOrBlank() ||
                 stage in setOf("missing","not-found","unknown"))
 
+    // Only an explicitly restarted, previously received capture can use the
+    // single receipt slot in place of a new image upload. Never retry a retry.
+    fun mayReconcile(age: Long, received: Boolean, failed: Boolean, attempted: Boolean) =
+        received && failed && !attempted && age in FRESH_MS..DAY_MS
+
+    fun confirmed(expected: String, outer: String?, inner: String?, ok: Boolean,
+                  stage: String?, count: Any?): Boolean =
+        expected.matches(Regex("[a-f0-9]{32}")) && outer == expected && inner == expected &&
+            ok && stage == "synced" && count is Int && count == 10
+
     fun mode(ageMillis: Long, resumeCount: Int, verificationFailed: Boolean = false,
              receiptUnconfirmed: Boolean = false): Mode {
         if (verificationFailed || receiptUnconfirmed) return Mode.NEW_LIST
