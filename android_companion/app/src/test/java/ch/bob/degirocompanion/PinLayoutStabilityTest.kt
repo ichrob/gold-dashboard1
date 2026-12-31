@@ -3,6 +3,26 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class PinLayoutStabilityTest {
+    @Test fun slowerScansKeepStableTimingOnlyBeforeEntry() {
+        val series=PinStableObservation<String>()
+        var now=0L
+        repeat(3) { sample ->
+            now+=750L
+            assertEquals(sample==2,series.observe("same",now))
+            now+=LoginObservationClock.delay(750L,true)
+        }
+        assertEquals(1000L,LoginObservationClock.delay(750L,false))
+        assertEquals(250L,LoginObservationClock.delay(2000L,true))
+        assertEquals(1000L,LoginObservationClock.delay(-1L,true))
+        assertFalse(series.observe("same",5000L))
+    }
+    @Test fun onlyOneRefreshWhileWaitingAndWithTimeForFreshVerification() {
+        assertTrue(LoginObservationClock.refreshOnce(true,false,52000L))
+        assertFalse(LoginObservationClock.refreshOnce(true,true,51000L))
+        assertFalse(LoginObservationClock.refreshOnce(false,false,51000L))
+        assertFalse(LoginObservationClock.refreshOnce(true,false,29000L))
+        assertFalse(LoginObservationClock.refreshOnce(true,false,53000L))
+    }
     @Test fun requiresThreeEqualSamplesOverTwoSeconds() {
         val p = PinStableObservation<String>()
         assertFalse(p.observe("a", 0)); assertFalse(p.observe("a", 1000))
