@@ -27,6 +27,15 @@ internal object PinReadinessProbe {
         if (!localLoginActive) return
         login?.abort(code); finished = true; stop(login?.message.orEmpty())
     }
+    private var refreshed = false
+    val waitingForKeypad get() = localLoginActive && login?.done == false && !loginArmed
+    fun renewObservation():Boolean {
+        if(!LoginObservationClock.refreshOnce(waitingForKeypad,refreshed,
+                deadline-SystemClock.elapsedRealtime())) return false
+        refreshed=true
+        exerciseLayout.clear()
+        return true
+    }
     val loginArmed get() = login?.armed == true
     val loginTouchExpected get() = login?.touchExpected == true
     private val exerciseLayout = PinStableObservation<Pair<Int, List<PinSymbolProbe.Node>>>()
@@ -60,6 +69,7 @@ internal object PinReadinessProbe {
         exercise?.abort()
         exercise = if (confirmedEmptyExercise) PinKeypadExercise(true, onDigitTouch, onDeleteTouch) else null
         check(onStart != null) { "Lesedienst zuerst verbinden." }
+        refreshed=false
         history.clear()
         exerciseLayout.clear()
         reportId = java.util.UUID.randomUUID().toString().replace("-", "")
@@ -73,11 +83,16 @@ internal object PinReadinessProbe {
     }
     fun active(): Boolean {
         if (running && SystemClock.elapsedRealtime() >= deadline) {
+            val productStart = LoginToReadHandoff.pending(SystemClock.elapsedRealtime())
+            val layoutHint = if(waitingForKeypad)
+                history.last?.let { "Tastatur nicht bestätigt. " + describe(it) }
+                    ?: "Keine eindeutige Tastaturansicht erkannt."
+                else null
             login?.abort("LOCAL_PIN_TIMEOUT")
             exercise?.abort("KEYPAD_TEST_TIMEOUT", PinKeypadExerciseTrace.Reason.TIMEOUT)
             finished = true
-            stop("Zeit beendet. " + (login?.message ?: exercise?.message ?: message))
-            if (login == null) onTimeout?.invoke()
+            stop("Zeit beendet. " + (layoutHint ?: login?.message ?: exercise?.message ?: message))
+            if (login == null || (productStart && layoutHint != null)) onTimeout?.invoke()
         }
         return running
     }
