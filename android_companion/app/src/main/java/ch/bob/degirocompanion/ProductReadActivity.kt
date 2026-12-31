@@ -1175,8 +1175,8 @@ class ProductReadActivity : Activity() {
             val id=LoginToReadHandoff.armOwner(now)
             ticket=id
             ownerStart=true
-            startFeedback.text=LoginToReadHandoff.ownerStatus
-            android.widget.Toast.makeText(this,startFeedback.text,android.widget.Toast.LENGTH_LONG).show()
+            startFeedback.text="Manuelle Anmeldung gewählt. Bob gibt keine PIN ein."
+            android.widget.Toast.makeText(this,LoginToReadHandoff.ownerStatus,android.widget.Toast.LENGTH_LONG).show()
             observe(id)
             startActivity(intent)
         }.onFailure {
@@ -1334,8 +1334,6 @@ class ProductReadActivity : Activity() {
                 it.resolveInfo.serviceInfo.name == ProductReadService::class.java.name }
     }
     private fun refresh() {
-        if(ownerStart && LoginToReadHandoff.ownerStatus.isNotEmpty())
-            startFeedback.text=LoginToReadHandoff.ownerStatus
         rereadMarks.text=ProductRereadMarks.summary(this)
         window.decorView.findViewWithTag<TextView>("pin_probe_status")?.text = PinReadinessProbe.message
         displayedRequestActive = ProductReadRequest.active(SystemClock.elapsedRealtime())
@@ -1352,7 +1350,8 @@ class ProductReadActivity : Activity() {
         }
         val detailDelivery=ProductDetailDelivery.status(this)
         val report = MorningReadRun.goalReport(this)
-        result.text=current+(if(report.isBlank()) "" else "\n\n"+report)+(if(detailDelivery.isNotBlank()) "\n\n"+detailDelivery else "")+
+        val ownerInfo=if(ownerStart && LoginToReadHandoff.ownerStatus.isNotEmpty()) LoginToReadHandoff.ownerStatus+"\n\n" else ""
+        result.text=ownerInfo+current+(if(report.isBlank()) "" else "\n\n"+report)+(if(detailDelivery.isNotBlank()) "\n\n"+detailDelivery else "")+
             "\n\n"+PhoneDiagnostics.status(this)+"\n\n"+PhoneRemote.message+
             "\n\n"+BobWorkMode.status(this)+"\n\n"+BobTradeDimMode.status
 
