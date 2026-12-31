@@ -152,7 +152,7 @@ internal class LocalLoginDialogs {
     /** Fast bounded witness for complex WebViews with more than 300 nodes.
      * Query Android only for fixed market / dialog markers. This neither
      * clicks the search nor reads/edit any PIN field. */
-    private fun marketsVisible(service: AccessibilityService, root: AccessibilityNodeInfo, now: Long): Boolean {
+    private fun marketsVisible(service: AccessibilityService, root: AccessibilityNodeInfo, now: Long, passive: Boolean = false): Boolean {
         if (root.packageName?.toString() != ProductScreenEvidence.PACKAGE ||
             !safe(root, ProductScreenEvidence.PACKAGE, root.windowId)) {
             marketStatus = MarketStatus.NOT_DEGIRO
@@ -199,10 +199,18 @@ internal class LocalLoginDialogs {
             else -> MarketStatus.SETTLING
         }
         if (state == LoginMarketsReadiness.State.VERIFIED) {
-            PinReadinessProbe.finishLogin("LOCAL_PIN_HOME_VISIBLE")
+            if (!passive) PinReadinessProbe.finishLogin("LOCAL_PIN_HOME_VISIBLE")
             return true
         }
         return state == LoginMarketsReadiness.State.SETTLING
+    }
+    // Observe fixed market markers only. No dialog handlers or input actions.
+    fun ownerMarkets(service: AccessibilityService): Boolean {
+        val root = service.rootInActiveWindow ?: run { marketsReadiness.clear(); return false }
+        return try {
+            marketsVisible(service, root, SystemClock.elapsedRealtime(), passive = true) &&
+                marketStatus == MarketStatus.VERIFIED
+        } finally { root.recycle() }
     }
     private fun fail(code: String): Boolean { marketsReadiness.clear(); PinReadinessProbe.finishLogin(code); return true }
     /** true consumes this tick, including unknown/blocked dialogs. */
