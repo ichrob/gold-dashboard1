@@ -83,14 +83,18 @@ internal object ProductDetailDelivery {
 
     private fun appVersion(c:Context)=c.packageManager.getPackageInfo(c.packageName,0).versionCode
     private fun payloadDigest(run:JSONObject)=RunOutbox.generation(mapOf("payload" to run.toString()))
+    // These releases share the same upload format. Updating the UI must
+    // not make an unchanged rejected payload eligible for automatic retry.
+    private fun retryVersion(saved:Int,current:Int):Int =
+        if(saved in 11841..11842 && current==11843) current else saved
     private fun allowedHttp400(c:Context,digest:String):Boolean {
         val p=pref(c)
         return DetailAutoRetryPolicy.allowedHttp400(p.getStringSet("http400Digests",emptySet()).orEmpty(),
-            p.getInt("http400Version",-1),digest,appVersion(c))
+            retryVersion(p.getInt("http400Version",-1),appVersion(c)),digest,appVersion(c))
     }
     private fun rememberHttp400(c:Context,digest:String) {
         val p=pref(c);val version=appVersion(c)
-        val previous=if(p.getInt("http400Version",-1)==version)
+        val previous=if(retryVersion(p.getInt("http400Version",-1),version)==version)
             p.getStringSet("http400Digests",emptySet()).orEmpty() else emptySet()
         check(p.edit().putStringSet("http400Digests",DetailAutoRetryPolicy.rememberHttp400(previous,digest))
             .putInt("http400Version",version).commit())

@@ -162,4 +162,50 @@ class DetailUploadReceiptDeviceTest {
         assertEquals(19,pref("detail_delivery_status").getInt("streamRevision",0))
         assertEquals(originals,pref("morning_reader_v1").all.toMap())
     }
+
+    @Test fun onlyVerifiedCompleteCurrentRunCanPruneOlderReports() = instrumentation.runOnMainSync {
+        pair()
+        val session=requireNotNull(PhoneDiagnostics.reserveDetailSession(context))
+        val list="b".repeat(32)
+        val ids=(1..10).map { n ->
+            val prefix="DE000XX"+n.toString().padStart(4,'0')
+            (0..9).map { prefix+it }.single { SeriesEvidence.validIsin(it) }
+        }
+        val at="2025-01-02T12:00:00Z"
+        val old="2025-01-01T12:00:00Z"
+        val rows=org.json.JSONArray()
+        val plan=JSONObject()
+        for(id in ids) {
+            plan.put(id,org.json.JSONArray(listOf("Hebel")))
+            rows.put(JSONObject().put("isin",id).put("attempts",1).put("code","COMPLETE")
+                .put("missingFields",org.json.JSONArray()).put("draft","ISIN: $id\nHebel (Anzeige ungeprüft): 5"))
+        }
+        val report=JSONObject(original()).put("listBatchId",list).put("listUploadedAt",at)
+            .put("listSource","degiro-gold-search").put("isins",org.json.JSONArray(ids))
+            .put("results",rows).put("requestedFields",plan).put("events",org.json.JSONArray()
+                .put(JSONObject().put("isin",ids.last()).put("attempt",1).put("code","COMPLETE").put("at",at)))
+        val store=pref("morning_reader_v1")
+        for(mode in listOf("disabled","wrongList","partial","complete")) {
+            rows.getJSONObject(9).put("code",if(mode=="partial") "PARTIAL" else "COMPLETE")
+            val raw=report.toString()
+            seed(raw)
+            val edit=store.edit().putString(RunOutbox.RESUME,raw).putString("automaticRereadBatch",batch)
+            for(i in 1..27) {
+                val prior=JSONObject().put("batchId",i.toString().padStart(32,'0')).put("listUploadedAt",old)
+                    .put("events",org.json.JSONArray().put(JSONObject().put("at",old)))
+                edit.putString(RunOutbox.PREFIX+i,prior.toString())
+            }
+            assertTrue(edit.commit())
+            if(mode!="disabled") assertTrue(MorningReadRun.setAutomaticCleanup(context,true))
+            val entry=RunOutbox.CURRENT to raw
+            assertFalse(ProductDetailDelivery.commitOriginalReceipt(context,session,entry,receipt("18"),list))
+            assertEquals(28,store.all.keys.count { it.startsWith(RunOutbox.PREFIX) })
+            assertTrue(ProductDetailDelivery.commitOriginalReceipt(context,session,entry,receipt("19"),
+                if(mode=="wrongList") batch else list))
+            assertEquals(if(mode=="complete") 1 else 28,store.all.keys.count { it.startsWith(RunOutbox.PREFIX) })
+            assertEquals("older original",store.getString("saved_run_other",null))
+            assertEquals(raw,store.getString(RunOutbox.RESUME,null))
+            assertEquals(if(mode=="disabled") 27 else 0,MorningReadRun.archiveCleanupPreview(context).first)
+        }
+    }
 }
