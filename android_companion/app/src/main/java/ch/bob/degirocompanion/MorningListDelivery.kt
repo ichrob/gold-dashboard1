@@ -323,8 +323,8 @@ internal object MorningListDelivery {
                         val plan=values?.let { SelectiveDetailPlan.parse(response.optJSONArray("detailPlan"),it) }
                         ProductRereadMarks.rememberPlan(c,batch,body,plan)
                         if(PhoneRemote.active() && PhoneRemote.sessionId()==session && plan!=null && plan.isNotEmpty()) {
-                            status(c,"✅ Goldliste: 10 Produkte bei Bob bestätigt. Fehlende Felder von " +
-                                plan.size + " Produkten werden jetzt gezielt in DEGIRO nachgelesen.")
+                            status(c,"✅ Goldliste: 10 Produkte bei Bob bestätigt. Zur Detailprüfung vorgesehen: " +
+                                plan.size + " Produkte.")
                             runCatching { onConfirmed?.invoke(plan,batch) }.onFailure {
                                 status(c,"✅ Liste in Bob gespeichert. Detailprüfung konnte nicht gestartet werden; vorhandene Belege bleiben erhalten.")
                                 PhoneRemote.stop(c,"STORAGE_ERROR")
