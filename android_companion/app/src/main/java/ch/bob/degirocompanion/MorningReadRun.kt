@@ -167,19 +167,82 @@ internal object MorningReadRun {
         after.forEach { (key,value) -> if(before[key]!=value) edit.putString(key,value) }
         return edit.commit()
     }
+    // The list receipt is never an upload ACK. It can only identify the local
+    // preview to preserve during a separate, explicit archive cleanup.
+    internal fun completedPreview(records: Map<String,String>, captured: Long,
+                                  candidates: List<String>): Boolean = runCatching {
+        val raw = records[RunOutbox.CURRENT] ?: return false
+        if(raw!=records[RunOutbox.RESUME] || !localPreview(raw)) return false
+        val run = JSONObject(raw)
+        val start = Instant.parse(run.getString("listUploadedAt")).toEpochMilli()
+        val ids = run.getJSONArray("isins")
+        val rows = run.getJSONArray("results")
+        val list = (0 until ids.length()).map { ids.getString(it) }
+        start >= captured && start-captured <= 900000L &&
+            list.size==10 && list.distinct()==list && candidates.size==10 &&
+            candidates.toSet()==list.toSet() && list.all { SeriesEvidence.validIsin(it) } &&
+            DetailRunPreflight.accepts(run) && rows.length()==10 &&
+            (0 until rows.length()).all { index ->
+                val row=rows.getJSONObject(index)
+                row.optString("code") in setOf("COMPLETE","PARTIAL") &&
+                    row.optString("draft").lineSequence().any { it=="ISIN: "+row.optString("isin") }
+            }
+    }.getOrDefault(false)
+
+    fun rememberLateReview(c:Context,captured:Long,body:JSONObject) {
+        val records=entries(c)
+        val ids=body.optJSONArray("localCandidates") ?: return
+        if(!completedPreview(records,captured,(0 until ids.length()).map { ids.optString(it) }))return
+        prefs(c).edit().putString("lateReviewGeneration",RunOutbox.generation(records))
+            .putLong("lateReviewCutoff",captured).commit()
+    }
+
+    internal fun olderKeys(records: Map<String,String>, cutoff: Long): Set<String> {
+        val active = RunOutbox.resumable(records) ?: return emptySet()
+        val current = runCatching { JSONObject(active).getString("batchId") }.getOrNull() ?: return emptySet()
+        if(!current.matches(Regex("[a-f0-9]{32}")) || cutoff<=0)return emptySet()
+        return records.filter { (key,raw) ->
+            key.startsWith(RunOutbox.PREFIX) && runCatching {
+                val run=JSONObject(raw)
+                val batch=run.getString("batchId")
+                val start=Instant.parse(run.getString("listUploadedAt")).toEpochMilli()
+                val events=run.getJSONArray("events")
+                batch.matches(Regex("[a-f0-9]{32}")) && batch!=current && start in 1 until cutoff &&
+                    events.length() in 1..48 && (0 until events.length()).all {
+                        Instant.parse(events.getJSONObject(it).getString("at")).toEpochMilli() in start until cutoff
+                    }
+            }.getOrDefault(false)
+        }.keys
+    }
+
+    private fun eligibleArchives(c:Context,saved:Map<String,String>):Set<String> {
+        val cutoff=when {
+            RunOutbox.currentConfirmed(saved) -> runCatching {
+                Instant.parse(JSONObject(saved.getValue(RunOutbox.RESUME)).getString("listUploadedAt")).toEpochMilli()
+            }.getOrNull() ?: return emptySet()
+            localPreview(saved[RunOutbox.CURRENT]) && saved[RunOutbox.CURRENT]==saved[RunOutbox.RESUME] &&
+                prefs(c).getString("lateReviewGeneration",null)==RunOutbox.generation(saved) ->
+                prefs(c).getLong("lateReviewCutoff",0L)
+            else -> return emptySet()
+        }
+        if(cutoff>System.currentTimeMillis())return emptySet()
+        return olderKeys(saved,cutoff)
+    }
+
     fun archiveCleanupPreview(c: Context): Pair<Int,String> {
         val saved=entries(c)
-        return RunOutbox.archivedPending(saved) to RunOutbox.generation(saved)
+        return eligibleArchives(c,saved).size to RunOutbox.generation(saved)
     }
     fun discardOldProtocols(c: Context, expectedGeneration: String): Int {
-        check(!running && ProductDetailDelivery.cleanupIdle()) { "Lese- oder Übertragungslauf noch aktiv." }
+        check(!running && !GoldSearchRun.running && !PhoneRemote.active() && !MorningListDelivery.waiting && ProductDetailDelivery.cleanupIdle()) { "Lese- oder Übertragungslauf noch aktiv." }
         val before=entries(c)
-        check(RunOutbox.currentConfirmed(before)) { "Aktuellen Bericht zuerst bestätigen lassen." }
+        val selected=eligibleArchives(c,before)
+        check(selected.isNotEmpty()) { "Kein bestätigter Prüfstand für ältere Berichte." }
         check(RunOutbox.generation(before)==expectedGeneration) { "Berichtsbestand verändert; bitte erneut prüfen." }
-        val count=RunOutbox.archivedPending(before)
-        check(saveEntries(c,before,RunOutbox.discardArchives(before))) { "Löschen nicht bestätigt." }
-        PhoneDiagnostics.queue(c)
-        return count
+        val after=before-selected
+        check(saveEntries(c,before,after) && entries(c)==after) { "Löschen nicht bestätigt." }
+        ProductDetailDelivery.invalidateSummary(c)
+        return selected.size
     }
     fun savedStatus(c: Context): String {
         val raw=latestSnapshot(c)
