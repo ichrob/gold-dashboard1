@@ -35,3 +35,12 @@ internal class PinBoundsRecovery<T>(private val expected: T, private val deadlin
         return Decision.READY
     }
 }
+
+/** Only the pre-entry observation cadence changes. Never accelerate an input. */
+internal object LoginObservationClock {
+    fun delay(scanMs:Long, waiting:Boolean):Long =
+        if(waiting && scanMs >= 0L) (1000L - scanMs).coerceAtLeast(250L) else 1000L
+
+    fun refreshOnce(waiting:Boolean, used:Boolean, remainingMs:Long):Boolean =
+        waiting && !used && remainingMs in 30_000L..52_000L
+}
