@@ -18,6 +18,12 @@ internal object ProductDetailDelivery {
         SENDING, SAVED, NO_NEW, DEFERRED, LIMIT, BLOCKED, NOT_READY, NOT_CONFIRMED, ACK_MISMATCH
     }
     private fun pref(c:Context)=c.getSharedPreferences("detail_delivery_status",Context.MODE_PRIVATE)
+    fun invalidateSummary(c:Context) {
+        // Retain historical rejection guards. Report current counts on the
+        // next ordinary paired snapshot without scheduling a new request.
+        pref(c).edit().remove("state").remove("at").remove("deferred").remove("saved")
+            .putString("status","Ältere Protokolle bereinigt. Der aktuelle Lesestand ist erhalten.").commit()
+    }
     fun status(c:Context):String=pref(c).getString("status","").orEmpty()
     /** The user has already opted in to fixed, read-only device diagnostics.
      * Never include a batch ID, ISIN, quote, response body, token, or UI text. */
@@ -95,7 +101,7 @@ internal object ProductDetailDelivery {
      * every explicit user button press remain immediately eligible. */
     fun autoStart(c:Context, completed:(()->Unit)? = null):Boolean {
         val p=pref(c)
-        val sameOutbox=p.getInt("lastDeferredVersion",-1)==appVersion(c) &&
+        val sameOutbox=p.getInt("lastDeferredVersion",-1) in setOf(11841,appVersion(c)) &&
             p.getString("lastDeferredGeneration",null)==MorningReadRun.outboxGeneration(c)
         if(!DetailAutoRetryPolicy.allowed(p.getString("state",null),
             p.getLong("lastDeferredAtMillis",0L),sameOutbox,System.currentTimeMillis())) {
