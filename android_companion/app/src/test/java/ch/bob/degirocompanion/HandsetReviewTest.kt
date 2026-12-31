@@ -46,4 +46,27 @@ class HandsetReviewTest {
         assertEquals(setOf(p+"ok"),MorningReadRun.olderKeys(records,now))
         assertTrue(MorningReadRun.olderKeys(records-RunOutbox.CURRENT-RunOutbox.RESUME,now).isEmpty())
     }
+    private fun full()=original(current,now).put("listBatchId",older)
+        .put("listSource","degiro-gold-search").put("revision",23).put("isins",JSONArray(ids))
+        .put("requestedFields",JSONObject().apply { ids.forEach { put(it,JSONArray(listOf("Hebel"))) } })
+        .put("results",JSONArray().apply {
+            ids.forEach { put(JSONObject().put("isin",it).put("attempts",1).put("code","COMPLETE")
+                .put("missingFields",JSONArray()).put("draft","ISIN: $it\nHebel (Anzeige ungeprüft): 5")) }
+        }).apply {
+            getJSONArray("events").getJSONObject(0).put("isin",ids.last()).put("attempt",1).put("code","COMPLETE")
+        }
+    @Test fun requireMatchingListAndTenCompleteRows() {
+        fun cutoff(run:JSONObject)=MorningReadRun.completeCutoff(run.toString(),older,now)
+        assertEquals(now,cutoff(full()))
+        assertNull(MorningReadRun.completeCutoff(full().toString(),null,now))
+        assertNull(MorningReadRun.completeCutoff(full().toString(),current,now))
+        assertNull(MorningReadRun.completeCutoff(full().toString(),older,now-1))
+        assertNull(cutoff(full().put("researchOnly",true)))
+        assertNull(cutoff(full().apply { getJSONArray("results").remove(9) }))
+        for((field,value) in listOf("code" to "PARTIAL","code" to "QUOTES_UNAVAILABLE",
+            "isin" to ids.first(),"missingFields" to JSONArray(listOf("Hebel")),
+            "draft" to "ISIN: ${ids.last()}\nHebel (Anzeige ungeprüft):  ")) {
+            assertNull(cutoff(full().apply { getJSONArray("results").getJSONObject(9).put(field,value) }))
+        }
+    }
 }

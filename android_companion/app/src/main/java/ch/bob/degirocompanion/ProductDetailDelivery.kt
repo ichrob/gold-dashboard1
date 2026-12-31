@@ -58,14 +58,14 @@ internal object ProductDetailDelivery {
     /** Real callback commit paths, kept separate from HTTP for deterministic local tests.
      * Main-thread serialization also excludes an interleaved reader mutation during the commit. */
     internal fun commitOriginalReceipt(c:Context,session:PhoneDiagnostics.DetailSession,
-                                       original:Pair<String,String>,response:JSONObject):Boolean {
+                                       original:Pair<String,String>,response:JSONObject,syncedBatch:String?=null):Boolean {
         if(Looper.myLooper()!=Looper.getMainLooper())return false
         val run=runCatching { JSONObject(original.second) }.getOrNull() ?: return false
         val batch=run.opt("batchId") as? String ?: return false
         val revision=run.opt("revision") as? Int ?: return false
         if(!DetailUploadReceiptPolicy.confirms(response,batch,revision))return false
         return PhoneDiagnostics.commitDetailReceipt(c,session) {
-            MorningReadRun.acknowledgeOriginal(c,original.first,original.second)
+            MorningReadRun.acknowledgeOriginal(c,original.first,original.second,syncedBatch)
         }
     }
     internal fun commitStreamReceipt(c:Context,session:PhoneDiagnostics.DetailSession,
@@ -83,14 +83,18 @@ internal object ProductDetailDelivery {
 
     private fun appVersion(c:Context)=c.packageManager.getPackageInfo(c.packageName,0).versionCode
     private fun payloadDigest(run:JSONObject)=RunOutbox.generation(mapOf("payload" to run.toString()))
+    // These releases share the same upload format. Updating the UI must
+    // not make an unchanged rejected payload eligible for automatic retry.
+    private fun retryVersion(saved:Int,current:Int):Int =
+        if(saved in 11841..11842 && current==11843) current else saved
     private fun allowedHttp400(c:Context,digest:String):Boolean {
         val p=pref(c)
         return DetailAutoRetryPolicy.allowedHttp400(p.getStringSet("http400Digests",emptySet()).orEmpty(),
-            p.getInt("http400Version",-1),digest,appVersion(c))
+            retryVersion(p.getInt("http400Version",-1),appVersion(c)),digest,appVersion(c))
     }
     private fun rememberHttp400(c:Context,digest:String) {
         val p=pref(c);val version=appVersion(c)
-        val previous=if(p.getInt("http400Version",-1)==version)
+        val previous=if(retryVersion(p.getInt("http400Version",-1),version)==version)
             p.getStringSet("http400Digests",emptySet()).orEmpty() else emptySet()
         check(p.edit().putStringSet("http400Digests",DetailAutoRetryPolicy.rememberHttp400(previous,digest))
             .putInt("http400Version",version).commit())
@@ -101,7 +105,7 @@ internal object ProductDetailDelivery {
      * every explicit user button press remain immediately eligible. */
     fun autoStart(c:Context, completed:(()->Unit)? = null):Boolean {
         val p=pref(c)
-        val sameOutbox=p.getInt("lastDeferredVersion",-1) in setOf(11841,appVersion(c)) &&
+        val sameOutbox=p.getInt("lastDeferredVersion",-1) in setOf(11841,11842,appVersion(c)) &&
             p.getString("lastDeferredGeneration",null)==MorningReadRun.outboxGeneration(c)
         if(!DetailAutoRetryPolicy.allowed(p.getString("state",null),
             p.getLong("lastDeferredAtMillis",0L),sameOutbox,System.currentTimeMillis())) {
@@ -225,6 +229,7 @@ internal object ProductDetailDelivery {
         record(c,"Vorhandene Detailberichte werden anhand ihres ursprünglichen Listen-Nachweises geprüft.",State.SENDING,p.saved,p.deferred+p.rejected)
         network.execute {
             var uploadReceipt:JSONObject?=null
+            var syncedBatch:String?=null
             val outcome=runCatching {
                 val status=PhoneDiagnostics.listStatus(c,JSONObject().put("batchId",batch),p.session)
                 val receipt=status.optJSONObject("import")
@@ -233,6 +238,9 @@ internal object ProductDetailDelivery {
                     DetailBatchReceiptPolicy.Decision.DEFER_UNAVAILABLE -> Outcome.UNAVAILABLE
                     DetailBatchReceiptPolicy.Decision.RETRY_LATER -> Outcome.NOT_READY
                     DetailBatchReceiptPolicy.Decision.UPLOAD -> {
+                        if(MorningListResumePolicy.confirmed(batch,status.opt("batchId") as? String,
+                            receipt?.opt("batchId") as? String,status.opt("ok")==true,
+                            receipt?.opt("stage") as? String,receipt?.opt("count"))) syncedBatch=batch
                         val response=PhoneDiagnostics.uploadDetails(c,JSONObject().put("batchId",batch).put("run",run),p.session)
                         uploadReceipt=response
                         if(DetailUploadReceiptPolicy.confirms(response,run.getString("batchId"),run.getInt("revision")))
@@ -245,7 +253,7 @@ internal object ProductDetailDelivery {
                 when(outcome) {
                     Outcome.SAVED -> {
                         // The original pairing and the exact sent key/raw must still match.
-                        if(response!=null && commitOriginalReceipt(c,p.session,entry,response)) {
+                        if(response!=null && commitOriginalReceipt(c,p.session,entry,response,syncedBatch)) {
                             p.saved++
                             next(c,visited,p,completed)
                         } else {

@@ -299,8 +299,10 @@ internal object MorningListDelivery {
                         }
                         if(!finishArchive(c,body,batch,"confirmed")) return@post
                         ProductRereadMarks.rememberPlan(c,batch,body,plan)
-                        MorningReadRun.rememberLateReview(c,captured,body)
-                        status(c,"Frühere Goldliste mit 10 Produkten nachträglich bestätigt. Lokale Recherche bleibt getrennt. Für neue Kurse erneut starten.")
+                        val matched=MorningReadRun.matchesPreview(c,captured,body)
+                        status(c,"Frühere Goldliste mit 10 Produkten nachträglich bestätigt. "+
+                            (if(matched) "Lokale Recherche zugeordnet. " else "Lokale Recherche bleibt getrennt. ")+
+                            "Kein Detailnachweis. Keine Löschung. Für neue Kurse erneut starten.")
                         if(!reviewOnly) PhoneRemote.stop(c,"COMPLETE")
                         return@post
                     }
