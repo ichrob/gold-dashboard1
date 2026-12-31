@@ -1222,7 +1222,7 @@ class ProductReadActivity : Activity() {
                 LoginToReadHandoff.arm(SystemClock.elapsedRealtime())
                 PinReadinessProbe.startLocalLogin(localPin!!)
                 startedHere=true
-                startFeedback.text="DEGIRO wird geöffnet · Bob prüft die Anmeldung und startet danach die Goldsuche."
+                startFeedback.text="Goldsuche mit Anmeldeprüfung angefordert. Den Status findest du unter den Schaltflächen."
                 result.text=startFeedback.text
                 startActivity(launch)
             } else {

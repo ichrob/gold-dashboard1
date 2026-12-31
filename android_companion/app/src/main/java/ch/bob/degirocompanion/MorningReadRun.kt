@@ -269,6 +269,12 @@ internal object MorningReadRun {
         ProductDetailDelivery.invalidateSummary(c)
         return selected.size
     }
+    internal fun missingPairCount(rows:JSONArray):Int = (0 until rows.length()).count { i ->
+        val row=rows.getJSONObject(i)
+        val missing=row.optJSONArray("missingFields")
+        row.optString("code") in setOf("NO_QUOTES","QUOTES_UNAVAILABLE") ||
+            (missing!=null && (0 until missing.length()).any { missing.optString(it) in setOf("Geld","Brief") })
+    }
     fun savedStatus(c: Context): String {
         val raw=latestSnapshot(c)
         if(raw==null) return if(prefs(c).getString("lastDelivered",null)!=null) "Letztes Protokoll von Bob bestätigt. Die Diagnose ist dort abrufbar." else "Noch kein Listenprotokoll übertragen."
@@ -277,7 +283,7 @@ internal object MorningReadRun {
             val codes=(0 until rows.length()).map { rows.getJSONObject(it).optString("code") }
             val read=codes.count { it=="COMPLETE" }
             val partial=codes.count { it=="PARTIAL" }
-            val noQuotes=codes.count { it in setOf("NO_QUOTES","QUOTES_UNAVAILABLE") }
+            val noQuotes=missingPairCount(rows)
             val saved=entries(c)
             val confirmed=RunOutbox.currentConfirmed(saved)
             val receipt=if(d.optBoolean("researchOnly",false))
@@ -288,7 +294,7 @@ internal object MorningReadRun {
             (if(d.optBoolean("researchOnly",false))
                 "⚠️ NUR LOKALE RECHERCHE aus unbestätigter Goldliste. Keine Handels- oder Rankingfreigabe.\n"
              else "") +
-            "$read vollständig · $partial teilweise · $noQuotes ohne Kurspaar · ${rows.length()} von ${d.getJSONArray("isins").length()} geprüft.\n"+
+            "$read vollständig · $partial teilweise · ${rows.length()} von ${d.getJSONArray("isins").length()} geprüft.\nOhne vollständiges Kurspaar: $noQuotes.\n"+
                 (if(last!=null) "Zuletzt: ${MorningReadUiPolicy.reason(last.optString("code"))}.\n" else "Noch kein Produkt gelesen.\n")+
                 receipt+"${RunOutbox.archivedPending(saved) - localArchiveCount(saved)} ältere Übertragungen offen. "+
                 "${localArchiveCount(saved)} ältere Rechercheberichte bleiben nur auf dem Handy."
