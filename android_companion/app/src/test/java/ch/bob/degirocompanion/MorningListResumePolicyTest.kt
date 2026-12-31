@@ -4,6 +4,21 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class MorningListResumePolicyTest {
+    @Test fun missingPairsOverlapPartialRowsAndCountOnlyOnce() {
+        val rows=org.json.JSONArray()
+        fun add(code:String,vararg fields:String) {
+            rows.put(org.json.JSONObject().put("code",code)
+                .put("missingFields",org.json.JSONArray(fields.toList())))
+        }
+        repeat(2) { add("COMPLETE") }
+        repeat(7) { add("PARTIAL","Geld","Brief","Anzeigezeit","Hebel") }
+        assertEquals(7,MorningReadRun.missingPairCount(rows))
+        add("PARTIAL","Hebel")
+        add("PARTIAL","Brief")
+        add("QUOTES_UNAVAILABLE","Geld","Brief")
+        add("NO_QUOTES")
+        assertEquals(10,MorningReadRun.missingPairCount(rows))
+    }
     private val policy=MorningListResumePolicy
     @Test fun previousZurichDayRequiresSameForegroundSessionAfterLateReceipt() {
         fun checkDay(from:String,to:String,review:Boolean=false,active:Boolean=true) =
