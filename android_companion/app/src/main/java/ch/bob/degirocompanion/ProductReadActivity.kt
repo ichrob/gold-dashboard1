@@ -111,6 +111,11 @@ class ProductReadActivity : Activity() {
         }
         primary=Button(this).apply { text="Bob starten";isAllCaps=false;setOnClickListener { startAutomaticTest() } }
         container.addView(primary)
+        container.addView(Button(this).apply {
+            text="Selbst anmelden und Goldliste lesen"
+            isAllCaps=false
+            setOnClickListener { startOwnerGold() }
+        })
         // A rejected one-tap start must remain visible even when onResume() or
         // the frequent read-status tick rebuilds the main result view.
         startFeedback=TextView(this).apply {
@@ -1154,7 +1159,34 @@ class ProductReadActivity : Activity() {
      * The separate feedback TextView is intentionally not mutated by refresh().
      * Never bypass a PIN/keyguard check or start an unapproved remote session.
      */
+    private var ownerStart = false
+    private fun startOwnerGold() {
+        var ticket:Int? = null
+        runCatching {
+            val now=SystemClock.elapsedRealtime()
+            check(preferences.getBoolean("enabled",false) && serviceEnabled() &&
+                ProductReadDiagnostics.connected && PhoneDiagnostics.paired(this)) { "Lesedienst und Diagnose prüfen." }
+            check(!PinReadinessProbe.running && !LoginToReadHandoff.pending(now) &&
+                !PhoneRemote.active() && !MorningReadRun.running && !GoldSearchRun.running &&
+                !MorningListDelivery.waiting && !ProductReadRequest.active(now)) { "Lauf zuerst beenden." }
+            val observe=LoginToReadHandoff.observeOwnerLogin ?: error("Lesedienst nicht bereit.")
+            val intent=packageManager.getLaunchIntentForPackage(ProductScreenEvidence.PACKAGE)
+                ?: error("DEGIRO-App fehlt.")
+            val id=LoginToReadHandoff.armOwner(now)
+            ticket=id
+            ownerStart=true
+            startFeedback.text="Manuelle Anmeldung gewählt. Bob gibt keine PIN ein."
+            android.widget.Toast.makeText(this,LoginToReadHandoff.ownerStatus,android.widget.Toast.LENGTH_LONG).show()
+            observe(id)
+            startActivity(intent)
+        }.onFailure {
+            if(ticket==LoginToReadHandoff.generation) LoginToReadHandoff.clear()
+            ownerStart=false
+            startFeedback.text=it.message ?: "Lesestart fehlgeschlagen."
+        }
+    }
     private fun startAutomaticTest() {
+        ownerStart=false
         readerSetup.visibility = android.view.View.GONE
         startFeedback.text = "Startknopf erkannt · DEGIRO-Lesestart wird geprüft."
         if (PhoneRemote.active() || GoldSearchRun.running || MorningReadRun.running || PinReadinessProbe.running) {
@@ -1318,7 +1350,8 @@ class ProductReadActivity : Activity() {
         }
         val detailDelivery=ProductDetailDelivery.status(this)
         val report = MorningReadRun.goalReport(this)
-        result.text=current+(if(report.isBlank()) "" else "\n\n"+report)+(if(detailDelivery.isNotBlank()) "\n\n"+detailDelivery else "")+
+        val ownerInfo=if(ownerStart && LoginToReadHandoff.ownerStatus.isNotEmpty()) LoginToReadHandoff.ownerStatus+"\n\n" else ""
+        result.text=ownerInfo+current+(if(report.isBlank()) "" else "\n\n"+report)+(if(detailDelivery.isNotBlank()) "\n\n"+detailDelivery else "")+
             "\n\n"+PhoneDiagnostics.status(this)+"\n\n"+PhoneRemote.message+
             "\n\n"+BobWorkMode.status(this)+"\n\n"+BobTradeDimMode.status
 

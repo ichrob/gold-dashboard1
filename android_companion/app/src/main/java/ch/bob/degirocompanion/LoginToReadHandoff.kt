@@ -41,11 +41,33 @@ internal object LoginToReadHandoff {
     fun pending(now: Long): Boolean = armedAt >= 0L && now >= armedAt && now - armedAt < MAX_MILLIS
     /** Success means a trusted, stable DEGIRO Markets screen was observed. */
     fun consume(code: String, now: Long): Boolean {
-        val allowed = pending(now) && code == "LOCAL_PIN_HOME_VISIBLE"
+        val allowed = pending(now) && code == "LOCAL_PIN_HOME_VISIBLE" && ownerTicket == null
         clear()
         return allowed
     }
+    var observeOwnerLogin: ((Int) -> Unit)? = null
+    var ownerStatus = ""
+    private var ownerTicket: Int? = null
+    fun armOwner(now: Long): Int {
+        if(ownerTicket != null && !pending(now)) clear()
+        arm(now, freshGold = true)
+        ownerTicket = generation
+        ownerStatus = "Bitte innerhalb von 60 Sekunden selbst anmelden und Märkte öffnen."
+        return generation
+    }
+    fun ownerPending(ticket:Int, now:Long) = ownerTicket == ticket && ticket == generation &&
+        pending(now) && now - armedAt < 60_000L && freshGold
+    fun finishOwner(ticket:Int, now:Long, verified:Boolean):Boolean {
+        if (ownerTicket != ticket || generation != ticket) return false
+        val accepted = verified && ownerPending(ticket, now)
+        clear()
+        ownerStatus = if(accepted) "Marktseite erkannt. Goldsuche angefordert."
+            else "Marktseite nicht bestätigt. Goldsuche nicht gestartet."
+        return accepted
+    }
     fun clear() {
+        ownerTicket=null
+        ownerStatus=""
         detailRefresh=null;generation++;searchQuery=null;sessionOnly=false
         entryReadOnly=false;resumeAfterOwnerUnlock=false
         freshGold=false;armedAt=-1L

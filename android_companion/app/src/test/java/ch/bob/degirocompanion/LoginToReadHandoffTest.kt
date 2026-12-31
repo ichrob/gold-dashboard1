@@ -4,6 +4,27 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class LoginToReadHandoffTest {
+    @Test fun manualLoginIsBoundToOneFreshListAndOriginalDeadline() {
+        val h=LoginToReadHandoff
+        h.clear()
+        try {
+            val old=h.armOwner(100)
+            assertFalse(h.finishOwner(old,200,false))
+            val next=h.armOwner(300)
+            assertFalse(h.finishOwner(old,400,true))
+            assertTrue(h.ownerPending(next,400))
+            assertTrue(h.finishOwner(next,500,true))
+            assertFalse(h.finishOwner(next,501,true))
+            assertFalse(h.freshGold)
+            val late=h.armOwner(1000)
+            assertFalse(h.finishOwner(late,61000,true))
+            val stopped=h.armOwner(62000)
+            h.clear()
+            assertFalse(h.finishOwner(stopped,62500,true))
+            h.armOwner(63000)
+            assertFalse(h.consume("LOCAL_PIN_HOME_VISIBLE",63500))
+        } finally { h.clear() }
+    }
     @Test fun freshGoldIntentSurvivesUntilVerifiedLoginAndCannotLeakToNextRun() {
         LoginToReadHandoff.clear()
         LoginToReadHandoff.arm(1000L, freshGold = true)
