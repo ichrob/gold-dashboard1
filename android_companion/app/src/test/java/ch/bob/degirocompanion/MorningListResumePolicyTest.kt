@@ -5,6 +5,20 @@ import org.junit.Test
 
 class MorningListResumePolicyTest {
     private val policy=MorningListResumePolicy
+    @Test fun previousZurichDayRequiresSameForegroundSessionAfterLateReceipt() {
+        fun checkDay(from:String,to:String,review:Boolean=false,active:Boolean=true) =
+            policy.needsTodayCapture(java.time.Instant.parse(from).toEpochMilli(),
+                java.time.Instant.parse(to).toEpochMilli(),review,active)
+        val before="2026-01-05T22:59:00Z"
+        val after="2026-01-05T23:30:00Z"
+        assertTrue(checkDay(before,after))
+        assertTrue(checkDay("2026-07-05T21:59:00Z","2026-07-05T22:30:00Z"))
+        assertFalse(checkDay(before,after,review=true))
+        assertFalse(checkDay(before,after,active=false))
+        assertFalse(checkDay(after,"2026-01-06T01:00:00Z"))
+        assertFalse(checkDay(after,before))
+        assertFalse(checkDay(before,"2026-01-06T23:00:00Z"))
+    }
     private val minute=60_000L
 
     @Test fun phoneOnlyRecaptureIsTerminalForTheFailedListReceipt() {

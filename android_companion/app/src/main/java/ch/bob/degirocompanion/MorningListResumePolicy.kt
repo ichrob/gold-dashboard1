@@ -37,6 +37,16 @@ internal object MorningListResumePolicy {
         expected.matches(Regex("[a-f0-9]{32}")) && outer == expected && inner == expected &&
             ok && stage == "synced" && count is Int && count == 10
 
+    // Only after an exact late receipt and successful archival. Background
+    // reconciliation never consumes or initiates a foreground request.
+    internal fun needsTodayCapture(captured:Long, now:Long, reviewOnly:Boolean,
+                                   sameActiveSession:Boolean):Boolean {
+        if(reviewOnly || !sameActiveSession || now-captured !in 0L..86400000L) return false
+        val zone=java.time.ZoneId.of("Europe/Zurich")
+        return java.time.Instant.ofEpochMilli(captured).atZone(zone).toLocalDate() <
+            java.time.Instant.ofEpochMilli(now).atZone(zone).toLocalDate()
+    }
+
     fun mode(ageMillis: Long, resumeCount: Int, verificationFailed: Boolean = false,
              receiptUnconfirmed: Boolean = false): Mode {
         if (verificationFailed || receiptUnconfirmed) return Mode.NEW_LIST

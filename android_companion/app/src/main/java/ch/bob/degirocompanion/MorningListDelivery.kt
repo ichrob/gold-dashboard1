@@ -303,6 +303,16 @@ internal object MorningListDelivery {
                         status(c,"Frühere Goldliste mit 10 Produkten nachträglich bestätigt. "+
                             (if(matched) "Lokale Recherche zugeordnet. " else "Lokale Recherche bleibt getrennt. ")+
                             "Kein Detailnachweis. Keine Löschung. Für neue Kurse erneut starten.")
+                        val fresh=onFreshCaptureRequired
+                        if(fresh!=null && MorningListResumePolicy.needsTodayCapture(captured,System.currentTimeMillis(),
+                                reviewOnly,!reviewOnly && PhoneRemote.active() && PhoneRemote.sessionId()==session)) {
+                            status(c,"Frühere Goldliste bestätigt und gesichert. Bob liest die heutige Liste neu ein.")
+                            runCatching { fresh() }.onFailure {
+                                status(c,"Frühere Liste gesichert. Für die heutige Goldliste bitte Bob erneut starten.")
+                                PhoneRemote.stop(c,"LIST_UPLOAD_FAILED")
+                            }
+                            return@post
+                        }
                         if(!reviewOnly) PhoneRemote.stop(c,"COMPLETE")
                         return@post
                     }
