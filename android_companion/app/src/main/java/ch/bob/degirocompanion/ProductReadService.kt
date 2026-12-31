@@ -173,6 +173,7 @@ class ProductReadService : AccessibilityService() {
     private val pinProbeTick = object : Runnable {
         override fun run() {
             if (!PinReadinessProbe.active()) return
+            val scanStart=SystemClock.elapsedRealtime()
             if (!(getSystemService(POWER_SERVICE) as PowerManager).isInteractive ||
                 (getSystemService(KEYGUARD_SERVICE) as KeyguardManager).isKeyguardLocked) {
                 PinReadinessProbe.stop("Bildschirm gesperrt. PIN-Test beendet.", PinKeypadExerciseTrace.Reason.SCREEN_LOCKED); return
@@ -182,11 +183,17 @@ class ProductReadService : AccessibilityService() {
             }
             runCatching {
                 if (!PinReadinessProbe.inspectLoginDialogs(this@ProductReadService)) {
+                    if (android.os.Build.VERSION.SDK_INT >= 33 && PinReadinessProbe.renewObservation()) {
+                        // Discard the old tree. Verify dialogs and keypad again on the next tick.
+                        clearCache()
+                        return@runCatching
+                    }
                     val root = productRoot(record = false)
                     try { PinReadinessProbe.inspect(root) } finally { root?.recycle() }
                 }
             }.onFailure { PinReadinessProbe.stop("Ansicht nicht zugänglich. PIN-Test beendet.", PinKeypadExerciseTrace.Reason.EXCEPTION) }
-            if (PinReadinessProbe.running) handler.postDelayed(this, 1000)
+            if (PinReadinessProbe.running) handler.postDelayed(this, LoginObservationClock.delay(
+                SystemClock.elapsedRealtime()-scanStart,PinReadinessProbe.waitingForKeypad))
         }
     }
     /** Restart only the *locally* selected idle entry-read readiness, in its
