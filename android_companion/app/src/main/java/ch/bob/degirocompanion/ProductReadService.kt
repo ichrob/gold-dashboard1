@@ -454,6 +454,34 @@ class ProductReadService : AccessibilityService() {
                 throw IllegalStateException(reason)
             }
         }
+        LoginToReadHandoff.observeOwnerLogin = { ticket ->
+            val observer = LocalLoginDialogs()
+            val poll = object: Runnable {
+                override fun run() {
+                    if(ticket != LoginToReadHandoff.generation) return
+                    val now = SystemClock.elapsedRealtime()
+                    val lock = getSystemService(KEYGUARD_SERVICE) as KeyguardManager
+                    if(!LoginToReadHandoff.ownerPending(ticket,now) || lock.isKeyguardLocked ||
+                        lock.isDeviceLocked || !(getSystemService(POWER_SERVICE) as PowerManager).isInteractive ||
+                        !getSharedPreferences("product_reader", MODE_PRIVATE).getBoolean("enabled",false) ||
+                        PinReadinessProbe.running || PhoneRemote.active() || MorningReadRun.running ||
+                        GoldSearchRun.running || ProductReadRequest.active(now)) {
+                        LoginToReadHandoff.finishOwner(ticket,now,false)
+                        return
+                    }
+                    val verified = runCatching { observer.ownerMarkets(this@ProductReadService) }
+                    if(verified.getOrNull() == false) {
+                        handler.postDelayed(this,1000L)
+                        return
+                    }
+                    if(LoginToReadHandoff.finishOwner(ticket,SystemClock.elapsedRealtime(),
+                            verified.getOrDefault(false))) {
+                        beginReadAfterVerifiedPin(0, freshGold=true)
+                    }
+                }
+            }
+            check(handler.postDelayed(poll,700L))
+        }
         PhoneRemote.reader={command -> remoteRead(command)}
         MorningListDelivery.onConfirmed={ plan, batch ->
             if(plan.isNotEmpty() && PhoneRemote.active()) {
@@ -1211,6 +1239,7 @@ class ProductReadService : AccessibilityService() {
         DegiroReadOnlySession.finish("DIENST_GESTOPPT");DegiroReadOnlySession.onStart=null;handler.removeCallbacks(degiroReadOnlyTick)
         BobTradeDimMode.stop("Android-Lesedienst unterbrochen."); LoginToReadHandoff.clear(); if(PinReadinessProbe.running) PinReadinessProbe.stop("Lesedienst unterbrochen. PIN-Test beendet.", PinKeypadExerciseTrace.Reason.SERVICE_STOPPED); PhoneRemote.stop(this,"SERVICE_INTERRUPTED"); GoldSearchRun.stop("SERVICE_INTERRUPTED",Instant.now().toString()); MorningReadRun.stop(this,"SERVICE_INTERRUPTED"); ProductReadRequest.cancel(); handler.removeCallbacks(pendingRead); readQueued = false; ProductReadSession.clear() }
     override fun onDestroy() {
+        LoginToReadHandoff.observeOwnerLogin=null
         StopLossPrefillSession.onArmed=null; StopLossPrefillSession.finish("DIENST_GESTOPPT"); StopLossPrefillSession.onReport=null; handler.removeCallbacks(stopLossPrefillTick); stopLossPrefillQueued=false
         DegiroReadOnlySession.finish("DIENST_GESTOPPT");DegiroReadOnlySession.onStart=null;handler.removeCallbacks(degiroReadOnlyTick)
         BobTradeDimMode.stop("Android-Lesedienst beendet."); LoginToReadHandoff.clear(); if(PinReadinessProbe.running) PinReadinessProbe.stop("Lesedienst beendet. PIN-Test beendet.", PinKeypadExerciseTrace.Reason.SERVICE_STOPPED);PinReadinessProbe.onStart=null;PinReadinessProbe.onLoginTouch=null;PinReadinessProbe.onDigitTouch=null;PinReadinessProbe.onDeleteTouch=null;PinReadinessProbe.onStop=null;PinReadinessProbe.onTimeout=null;handler.removeCallbacks(pinProbeTick); MorningListDelivery.onConfirmed=null;MorningListDelivery.onProvisionalResearch=null;MorningListDelivery.onFreshCaptureRequired=null;PhoneRemote.stop(this,"SERVICE_STOPPED");PhoneRemote.reader=null;PhoneRemote.onStop=null;
