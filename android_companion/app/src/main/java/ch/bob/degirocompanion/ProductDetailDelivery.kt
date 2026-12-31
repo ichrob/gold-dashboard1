@@ -46,7 +46,7 @@ internal object ProductDetailDelivery {
 
     private enum class Outcome { SAVED, UNAVAILABLE, NOT_READY, NOT_CONFIRMED, HTTP_400 }
     private data class Progress(var saved:Int=0, var deferred:Int=0, var localResearch:Int=0,
-                                var rejected:Int=0, val automatic:Boolean=false,
+                                var rejected:Int=0, var invalid:Int=0, val automatic:Boolean=false,
                                 val session:PhoneDiagnostics.DetailSession)
 
     /** Real callback commit paths, kept separate from HTTP for deterministic local tests.
@@ -167,7 +167,7 @@ internal object ProductDetailDelivery {
                 .putLong("lastDeferredAtMillis",System.currentTimeMillis()).commit())
         }
         val localNote=if(p.localResearch>0) " ${p.localResearch} Recherchebericht(e) aus unbestätigten Listen sind auf dem Samsung gespeichert." else ""
-        val rejectionNote=if(p.rejected>0) " ${p.rejected} Bericht(e) lokal zurückgehalten (Vorprüfung oder frühere Serverablehnung). Originale bleiben erhalten." else ""
+        val rejectionNote=if(p.rejected>0) " Zurückgehalten nach lokaler Vorprüfung: ${p.invalid}. Durch Server abgelehnt: ${p.rejected-p.invalid}. Originale bleiben erhalten." else ""
         record(c,when {
             limited -> "Übertragungsprüfung begrenzt. ${p.saved} Bericht(e) bestätigt, ${p.deferred} ältere zurückgestellt. Alle übrigen Berichte bleiben lokal gespeichert."
             p.deferred>0 -> "${p.saved} Detailbericht(e) von Bob bestätigt; ${p.deferred} ältere ohne gültigen ursprünglichen Listen-Nachweis zurückgestellt. Originale bleiben lokal gespeichert."
@@ -209,7 +209,9 @@ internal object ProductDetailDelivery {
             return
         }
         val digest=payloadDigest(run)
-        if(!DetailRunPreflight.accepts(run) || (p.automatic && !allowedHttp400(c,digest))) {
+        val valid = DetailRunPreflight.accepts(run)
+        if(!valid || (p.automatic && !allowedHttp400(c,digest))) {
+            if(!valid) p.invalid++
             p.rejected++
             next(c,visited,p,completed)
             return

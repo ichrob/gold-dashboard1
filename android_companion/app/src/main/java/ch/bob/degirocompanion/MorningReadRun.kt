@@ -128,12 +128,31 @@ internal object MorningReadRun {
         WorkflowProductEvidence.audit(source, Instant.now())
     }.getOrNull()
 
-    fun deliveryDiagnostic(c: Context): JSONObject {
-        val saved=entries(c)
-        return JSONObject().put("currentPending",RunOutbox.currentPending(saved))
-            .put("currentConfirmed",RunOutbox.currentConfirmed(saved))
-            .put("archivedPending",RunOutbox.archivedPending(saved))
+    // Count only explicit local previews separately. Unknown records stay pending.
+    private fun localPreview(raw: String?): Boolean {
+        if (raw == null) return false
+        return runCatching {
+            val run = JSONObject(raw)
+            run.opt("researchOnly") == true &&
+                run.optString("listSource") == "unverified-local-gold-preview" &&
+                !run.has("listBatchId")
+        }.getOrDefault(false)
     }
+
+    private fun localArchiveCount(saved: Map<String,String>): Int =
+        saved.count { (key, raw) -> key.startsWith(RunOutbox.PREFIX) && localPreview(raw) }
+
+    fun deliveryDiagnostic(c: Context): JSONObject = deliveryCounts(entries(c))
+
+    internal fun deliveryCounts(saved: Map<String,String>): JSONObject {
+        val currentLocal = localPreview(saved[RunOutbox.CURRENT])
+        val resumeLocal = localPreview(saved[RunOutbox.RESUME])
+        return JSONObject()
+            .put("currentPending", RunOutbox.currentPending(saved) && !currentLocal)
+            .put("currentConfirmed", RunOutbox.currentConfirmed(saved) && !resumeLocal)
+            .put("archivedPending", RunOutbox.archivedPending(saved) - localArchiveCount(saved))
+    }
+
     fun outboxGeneration(c: Context): String = RunOutbox.generation(entries(c))
     /** An upload attempt may skip an unavailable historical batch in memory
      * without deleting or rewriting any saved original observation. */
@@ -183,7 +202,8 @@ internal object MorningReadRun {
              else "") +
             "$read vollständig · $partial teilweise · $noQuotes ohne Kurspaar · ${rows.length()} von ${d.getJSONArray("isins").length()} geprüft.\n"+
                 (if(last!=null) "Zuletzt: ${MorningReadUiPolicy.reason(last.optString("code"))}.\n" else "Noch kein Produkt gelesen.\n")+
-                receipt+"${RunOutbox.archivedPending(saved)} ältere Protokoll(e) separat zur Übertragung gespeichert; neuer Start bleibt möglich."
+                receipt+"${RunOutbox.archivedPending(saved) - localArchiveCount(saved)} ältere Übertragungen offen. "+
+                "${localArchiveCount(saved)} ältere Rechercheberichte bleiben nur auf dem Handy."
         }.getOrDefault("Lokales Protokoll vorhanden; bitte an Bob übertragen.")
     }
     fun challenge(c: Context, limit: Int = 12): String {
