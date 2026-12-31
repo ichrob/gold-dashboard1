@@ -167,8 +167,7 @@ internal object MorningReadRun {
         after.forEach { (key,value) -> if(before[key]!=value) edit.putString(key,value) }
         return edit.commit()
     }
-    // The list receipt is never an upload ACK. It can only identify the local
-    // preview to preserve during a separate, explicit archive cleanup.
+    // Local matching only. A list receipt never proves detail delivery.
     internal fun completedPreview(records: Map<String,String>, captured: Long,
                                   candidates: List<String>): Boolean = runCatching {
         val raw = records[RunOutbox.CURRENT] ?: return false
@@ -189,13 +188,44 @@ internal object MorningReadRun {
             }
     }.getOrDefault(false)
 
-    fun rememberLateReview(c:Context,captured:Long,body:JSONObject) {
-        val records=entries(c)
-        val ids=body.optJSONArray("localCandidates") ?: return
-        if(!completedPreview(records,captured,(0 until ids.length()).map { ids.optString(it) }))return
-        prefs(c).edit().putString("lateReviewGeneration",RunOutbox.generation(records))
-            .putLong("lateReviewCutoff",captured).commit()
+    fun matchesPreview(c:Context,captured:Long,body:JSONObject):Boolean {
+        val ids=body.optJSONArray("localCandidates") ?: return false
+        return completedPreview(entries(c),captured,(0 until ids.length()).map { ids.optString(it) })
     }
+
+    fun automaticCleanup(c:Context)=prefs(c).getBoolean("retainLatestComplete",false)
+    fun setAutomaticCleanup(c:Context,enabled:Boolean)=
+        prefs(c).edit().putBoolean("retainLatestComplete",enabled).commit()
+
+    internal fun completeCutoff(raw:String,syncedBatch:String?,now:Long):Long? = runCatching {
+        val run=JSONObject(raw)
+        if(syncedBatch==null || !syncedBatch.matches(Regex("[a-f0-9]{32}")) ||
+            run.opt("listBatchId")!=syncedBatch || run.has("researchOnly") ||
+            run.opt("listSource")!="degiro-gold-search" || !DetailRunPreflight.accepts(run)) return null
+        val start=Instant.parse(run.getString("listUploadedAt")).toEpochMilli()
+        val rows=run.getJSONArray("results")
+        val plan=run.getJSONObject("requestedFields")
+        val events=run.getJSONArray("events")
+        if(start !in 1..now || events.length()==0 || rows.length()!=10 ||
+            run.getJSONArray("isins").length()!=10) return null
+        for(i in 0 until events.length()) {
+            if(Instant.parse(events.getJSONObject(i).getString("at")).toEpochMilli() !in start..now) return null
+        }
+        for(i in 0 until rows.length()) {
+            val row=rows.getJSONObject(i)
+            val id=row.getString("isin")
+            if(row.opt("code")!="COMPLETE" || row.getJSONArray("missingFields").length()!=0) return null
+            val lines=row.getString("draft").lines()
+            if(lines.filter { it.startsWith("ISIN:") }!=listOf("ISIN: $id")) return null
+            val fields=plan.getJSONArray(id)
+            for(j in 0 until fields.length()) {
+                val prefix=fields.getString(j)+" (Anzeige ungeprüft): "
+                val line=lines.singleOrNull { it.startsWith(prefix) } ?: return null
+                if(line.removePrefix(prefix).isBlank()) return null
+            }
+        }
+        start
+    }.getOrNull()
 
     internal fun olderKeys(records: Map<String,String>, cutoff: Long): Set<String> {
         val active = RunOutbox.resumable(records) ?: return emptySet()
@@ -216,16 +246,11 @@ internal object MorningReadRun {
     }
 
     private fun eligibleArchives(c:Context,saved:Map<String,String>):Set<String> {
-        val cutoff=when {
-            RunOutbox.currentConfirmed(saved) -> runCatching {
-                Instant.parse(JSONObject(saved.getValue(RunOutbox.RESUME)).getString("listUploadedAt")).toEpochMilli()
-            }.getOrNull() ?: return emptySet()
-            localPreview(saved[RunOutbox.CURRENT]) && saved[RunOutbox.CURRENT]==saved[RunOutbox.RESUME] &&
-                prefs(c).getString("lateReviewGeneration",null)==RunOutbox.generation(saved) ->
-                prefs(c).getLong("lateReviewCutoff",0L)
-            else -> return emptySet()
-        }
-        if(cutoff>System.currentTimeMillis())return emptySet()
+        if(!RunOutbox.currentConfirmed(saved))return emptySet()
+        val raw=saved.getValue(RunOutbox.RESUME)
+        if(raw!=prefs(c).getString("verifiedCompleteReport",null))return emptySet()
+        val cutoff=completeCutoff(raw,prefs(c).getString("verifiedListBatch",null),
+            System.currentTimeMillis()) ?: return emptySet()
         return olderKeys(saved,cutoff)
     }
 
@@ -507,14 +532,24 @@ internal object MorningReadRun {
     /** Native upload ACK: compare the exact sent key and immutable original, not a fresh
      * search by reusable batch/revision. Browser transfer keeps its existing separate API.
      * Called on the main handler while the diagnostic pairing lock is held. */
-    fun acknowledgeOriginal(c: Context, key: String, expected: String): Boolean {
+    fun acknowledgeOriginal(c: Context, key: String, expected: String, syncedBatch:String?=null): Boolean {
         val run=runCatching { JSONObject(expected) }.getOrNull() ?: return false
         val batch=run.opt("batchId") as? String ?: return false
         val revision=run.opt("revision") as? Int ?: return false
         if(!batch.matches(Regex("[a-f0-9]{32}")) || revision !in 1..10000)return false
         val before=entries(c)
-        val after=RunOutbox.acknowledge(before,key,expected,running) ?: return false
-        val edit=prefs(c).edit()
+        val acknowledged=RunOutbox.acknowledge(before,key,expected,running) ?: return false
+        val settings=prefs(c)
+        val edit=settings.edit()
+        val cutoff=if(key==RunOutbox.CURRENT && before[RunOutbox.RESUME]==expected &&
+            settings.getString("automaticRereadBatch",null)==batch)
+            completeCutoff(expected,syncedBatch,System.currentTimeMillis()) else null
+        val after=if(cutoff!=null && cutoff>settings.getLong("verifiedReportAt",0L)) {
+            // Preserve the last fully verified report even when a later partial replaces RESUME.
+            edit.putString("verifiedCompleteReport",expected).putString("verifiedListBatch",syncedBatch)
+                .putLong("verifiedReportAt",cutoff)
+            if(automaticCleanup(c)) acknowledged-olderKeys(acknowledged,cutoff) else acknowledged
+        } else acknowledged
         (before.keys-after.keys).forEach { edit.remove(it) }
         after.forEach { (name,value) -> if(before[name]!=value) edit.putString(name,value) }
         return edit.putString("lastDelivered",Instant.now().toString())

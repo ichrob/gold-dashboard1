@@ -155,6 +155,25 @@ class ProductReadActivity : Activity() {
                 refresh()
             }
         })
+        container.addView(Button(this).apply {
+            val screen=this@ProductReadActivity
+            isAllCaps=false
+            fun label() {
+                text="Alte Berichte automatisch löschen · "+if(MorningReadRun.automaticCleanup(screen)) "Ein" else "Aus"
+            }
+            label()
+            setOnClickListener {
+                val enable=!MorningReadRun.automaticCleanup(screen)
+                AlertDialog.Builder(screen).setTitle(if(enable) "Alte Berichte automatisch löschen?" else "Automatik ausschalten?")
+                    .setMessage(if(enable) "Erst nach dem nächsten vollständig bestätigten Leselauf mit 10 von 10 Produkten löscht Bob jeweils eindeutig ältere lokale Berichte endgültig, auch ohne Serverkopie. Der letzte vollständige Bericht und die Bildarchive bleiben erhalten."
+                        else "Ältere Berichte bleiben künftig gespeichert.")
+                    .setNegativeButton("Abbrechen",null)
+                    .setPositiveButton(if(enable) "Einschalten" else "Ausschalten") { _,_ ->
+                        if(MorningReadRun.setAutomaticCleanup(screen,enable)) label()
+                        else startFeedback.text="Speichern nicht bestätigt."
+                    }.show()
+            }
+        })
         result=TextView(this).apply { textSize=18f;setTextIsSelectable(true) }
         container.addView(result)
         rereadMarks = TextView(this).apply { textSize=16f; setTextIsSelectable(true) }
@@ -368,7 +387,7 @@ class ProductReadActivity : Activity() {
         fun reviewOldReports() {
             val (count,generation)=MorningReadRun.archiveCleanupPreview(this)
             if(count==0) {
-                result.text="Keine eindeutig älteren Berichte zur Löschung freigegeben. Listenbestätigung und aktuellen Lesestand prüfen."
+                result.text="Keine eindeutig älteren Berichte zur Löschung freigegeben. Erforderlich sind 10 vollständige Produkte mit bestätigter Liste und Detailquittung."
             } else {
                 AlertDialog.Builder(this).setTitle("$count ältere Protokolle löschen?")
                     .setMessage("Die ausgewählten älteren Berichte werden endgültig gelöscht, auch ohne Serverkopie. Der aktuelle Lauf, sein Fortsetzungspunkt, ungeklärte Zeitangaben, die Goldliste und die Bildarchive bleiben erhalten.")

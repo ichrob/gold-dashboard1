@@ -22,10 +22,10 @@ class ReaderReliability(unittest.TestCase):
         final=transfer.split('private fun next(',1)[1]
         self.assertEqual(2,commit.count(gate))
         self.assertEqual(2,commit.count('PhoneDiagnostics.commitDetailReceipt(c,session)'))
-        self.assertIn('MorningReadRun.acknowledgeOriginal(c,original.first,original.second)',commit)
+        self.assertIn('MorningReadRun.acknowledgeOriginal(c,original.first,original.second,syncedBatch)',commit)
         self.assertIn('MorningReadRun.streamSnapshotCurrent(c,snapshot)',commit)
         self.assertIn('commitStreamReceipt(app,session,snapshot,response)',stream)
-        self.assertIn('commitOriginalReceipt(c,p.session,entry,response)',final)
+        self.assertIn('commitOriginalReceipt(c,p.session,entry,response,syncedBatch)',final)
         self.assertIn('PhoneDiagnostics.detailSessionCurrent(c,p.session)',final)
         self.assertNotIn('response.optBoolean("saved")',transfer)
         self.assertNotIn('response.optInt("revision")',transfer)
