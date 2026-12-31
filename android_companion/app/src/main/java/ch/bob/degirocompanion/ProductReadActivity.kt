@@ -1351,7 +1351,9 @@ class ProductReadActivity : Activity() {
         val detailDelivery=ProductDetailDelivery.status(this)
         val report = MorningReadRun.goalReport(this)
         val ownerInfo=if(ownerStart && LoginToReadHandoff.ownerStatus.isNotEmpty()) LoginToReadHandoff.ownerStatus+"\n\n" else ""
-        result.text=ownerInfo+current+(if(report.isBlank()) "" else "\n\n"+report)+(if(detailDelivery.isNotBlank()) "\n\n"+detailDelivery else "")+
+        val timeoutInfo=if(!ownerStart && !PinReadinessProbe.running && !PhoneRemote.active() &&
+            PinReadinessProbe.resultCode=="LOCAL_PIN_TIMEOUT") "Letzte automatische Anmeldung: "+PinReadinessProbe.message+"\n\n" else ""
+        result.text=ownerInfo+timeoutInfo+current+(if(report.isBlank()) "" else "\n\n"+report)+(if(detailDelivery.isNotBlank()) "\n\n"+detailDelivery else "")+
             "\n\n"+PhoneDiagnostics.status(this)+"\n\n"+PhoneRemote.message+
             "\n\n"+BobWorkMode.status(this)+"\n\n"+BobTradeDimMode.status
 
