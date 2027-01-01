@@ -15,6 +15,36 @@ internal object ProductRereadNotice {
     private const val ID=804273
     private fun prefs(c: Context)=c.getSharedPreferences("product_reread_notice_v1", Context.MODE_PRIVATE)
 
+    // This channel controls local reports only. Web Push belongs to the browser.
+    fun repair(screen:android.app.Activity) {
+        val manager=screen.getSystemService(NotificationManager::class.java) ?: return
+        manager.createNotificationChannel(NotificationChannel(CHANNEL,"Bob Produkt-Nachlese",
+            NotificationManager.IMPORTANCE_DEFAULT))
+        val channel=manager.getNotificationChannel(CHANNEL)
+        val blocked=channel?.importance==NotificationManager.IMPORTANCE_NONE
+        val appBlocked=!manager.areNotificationsEnabled()
+        val title=when {
+            appBlocked -> "Bob Handy darf keine Meldungen anzeigen"
+            blocked -> "Produkt-Nachlese ist stummgeschaltet"
+            else -> "Lokale Produktmeldungen sind zugelassen"
+        }
+        android.app.AlertDialog.Builder(screen).setTitle(title)
+            .setMessage("Diese Einstellung betrifft die Produktberichte. Für Trade-Push prüfe in Chrome unter Website-Einstellungen die Benachrichtigungen für die Bob-Seite und in Bob die Trade-Glocke.")
+            .setPositiveButton("Bob Handy") { _,_ ->
+                val settings=if(blocked && !appBlocked)
+                    Intent(android.provider.Settings.ACTION_CHANNEL_NOTIFICATION_SETTINGS)
+                        .putExtra(android.provider.Settings.EXTRA_CHANNEL_ID,CHANNEL)
+                else Intent(android.provider.Settings.ACTION_APP_NOTIFICATION_SETTINGS)
+                runCatching { screen.startActivity(settings.putExtra(android.provider.Settings.EXTRA_APP_PACKAGE,screen.packageName)) }
+                    .onFailure { android.widget.Toast.makeText(screen,"App-Info öffnen und Benachrichtigungen prüfen.",android.widget.Toast.LENGTH_LONG).show() }
+            }
+            .setNeutralButton("Chrome") { _,_ ->
+                runCatching { screen.startActivity(Intent(android.provider.Settings.ACTION_APP_NOTIFICATION_SETTINGS)
+                    .putExtra(android.provider.Settings.EXTRA_APP_PACKAGE,"com.android.chrome")) }
+                    .onFailure { android.widget.Toast.makeText(screen,"Benachrichtigungen im verwendeten Browser prüfen.",android.widget.Toast.LENGTH_LONG).show() }
+            }.setNegativeButton("Schließen",null).show()
+    }
+
     @Synchronized
     fun publish(c: Context,batch: String,resumeCount: Int,report: String) {
         if(report.isBlank()) return
