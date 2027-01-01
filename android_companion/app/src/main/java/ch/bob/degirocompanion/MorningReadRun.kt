@@ -199,6 +199,25 @@ internal object MorningReadRun {
 
     // The synced parent has ten products. The server may request fewer detail rows.
     // Use only the authenticated plan already returned before this exact upload.
+    fun rememberInitialPlan(c:Context,batch:String,status:JSONObject) {
+        val proof=runCatching {
+            val receipt=status.getJSONObject("import")
+            if(!MorningListResumePolicy.confirmed(batch,status.opt("batchId") as? String,
+                receipt.opt("batchId") as? String,status.opt("ok")==true,
+                receipt.opt("stage") as? String,receipt.opt("count"))) return@runCatching null
+            val ids=status.getJSONArray("detailIsins")
+            if(ids.length() !in 1..10) return@runCatching null
+            val shape=JSONObject().put("listBatchId",batch).put("isins",ids)
+            val fields=JSONObject()
+            val entries=status.getJSONArray("detailPlan")
+            for(i in 0 until ids.length()) {
+                fields.put(ids.getString(i),entries.getJSONObject(i).getJSONArray("missingFields"))
+            }
+            checkedPlan(shape.put("requestedFields",fields),status)
+        }.getOrNull()
+        prefs(c).edit().putString("initialDetailPlan",proof).apply()
+    }
+
     internal fun checkedPlan(run:JSONObject,status:JSONObject):String? = runCatching {
         val batch=run.getString("listBatchId")
         val receipt=status.getJSONObject("import")
@@ -576,13 +595,16 @@ internal object MorningReadRun {
         val acknowledged=RunOutbox.acknowledge(before,key,expected,running) ?: return false
         val settings=prefs(c)
         val edit=settings.edit()
+        val proof=planProof ?: runCatching {
+            settings.getString("initialDetailPlan",null)?.let { checkedPlan(run,JSONObject(it)) }
+        }.getOrNull()
         val cutoff=if(key==RunOutbox.CURRENT && before[RunOutbox.RESUME]==expected &&
             settings.getString("automaticRereadBatch",null)==batch)
-            completeCutoff(expected,syncedBatch,System.currentTimeMillis(),planProof) else null
+            completeCutoff(expected,syncedBatch,System.currentTimeMillis(),proof) else null
         val after=if(cutoff!=null && cutoff>settings.getLong("verifiedReportAt",0L)) {
             // Preserve the last fully verified report even when a later partial replaces RESUME.
             edit.putString("verifiedCompleteReport",expected).putString("verifiedListBatch",syncedBatch)
-                .putLong("verifiedReportAt",cutoff).putString("verifiedPlanProof",planProof)
+                .putLong("verifiedReportAt",cutoff).putString("verifiedPlanProof",proof)
             if(automaticCleanup(c)) acknowledged-olderKeys(acknowledged,cutoff) else acknowledged
         } else acknowledged
         (before.keys-after.keys).forEach { edit.remove(it) }

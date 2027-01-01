@@ -325,7 +325,12 @@ internal object MorningListDelivery {
                         if(PhoneRemote.active() && PhoneRemote.sessionId()==session && plan!=null && plan.isNotEmpty()) {
                             status(c,"✅ Goldliste: 10 Produkte bei Bob bestätigt. Zur Detailprüfung vorgesehen: " +
                                 plan.size + " Produkte.")
-                            runCatching { onConfirmed?.invoke(plan,batch) }.onFailure {
+                            runCatching {
+                                // Later stream uploads may shrink the server's missing-field plan.
+                                // Preserve just this authenticated starting plan, never the images.
+                                MorningReadRun.rememberInitialPlan(c,batch,response)
+                                onConfirmed?.invoke(plan,batch)
+                            }.onFailure {
                                 status(c,"✅ Liste in Bob gespeichert. Detailprüfung konnte nicht gestartet werden; vorhandene Belege bleiben erhalten.")
                                 PhoneRemote.stop(c,"STORAGE_ERROR")
                             }

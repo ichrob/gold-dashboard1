@@ -86,7 +86,7 @@ internal object ProductDetailDelivery {
     // These releases share the same upload format. Updating the UI must
     // not make an unchanged rejected payload eligible for automatic retry.
     private fun retryVersion(saved:Int,current:Int):Int =
-        if(saved in 11841..11842 && current==11843) current else saved
+        if((saved in 11841..11842 && current==11843) || (saved in 11841..11848 && current>11848)) current else saved
     private fun allowedHttp400(c:Context,digest:String):Boolean {
         val p=pref(c)
         return DetailAutoRetryPolicy.allowedHttp400(p.getStringSet("http400Digests",emptySet()).orEmpty(),
@@ -105,7 +105,8 @@ internal object ProductDetailDelivery {
      * every explicit user button press remain immediately eligible. */
     fun autoStart(c:Context, completed:(()->Unit)? = null):Boolean {
         val p=pref(c)
-        val sameOutbox=p.getInt("lastDeferredVersion",-1) in setOf(11841,11842,appVersion(c)) &&
+        val version=appVersion(c)
+        val sameOutbox=retryVersion(p.getInt("lastDeferredVersion",-1),version) in setOf(11841,11842,version) &&
             p.getString("lastDeferredGeneration",null)==MorningReadRun.outboxGeneration(c)
         if(!DetailAutoRetryPolicy.allowed(p.getString("state",null),
             p.getLong("lastDeferredAtMillis",0L),sameOutbox,System.currentTimeMillis())) {
