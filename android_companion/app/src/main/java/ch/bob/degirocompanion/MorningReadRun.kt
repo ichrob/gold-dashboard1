@@ -198,7 +198,7 @@ internal object MorningReadRun {
         prefs(c).edit().putBoolean("retainLatestComplete",enabled).commit()
 
     // The synced parent has ten products. The server may request fewer detail rows.
-    // Use only the authenticated plan already returned before this exact upload.
+    // Use only the authenticated plan returned at the start of this run.
     fun rememberInitialPlan(c:Context,batch:String,status:JSONObject) {
         val proof=runCatching {
             val receipt=status.getJSONObject("import")
@@ -586,7 +586,7 @@ internal object MorningReadRun {
     /** Native upload ACK: compare the exact sent key and immutable original, not a fresh
      * search by reusable batch/revision. Browser transfer keeps its existing separate API.
      * Called on the main handler while the diagnostic pairing lock is held. */
-    fun acknowledgeOriginal(c: Context, key: String, expected: String, syncedBatch:String?=null,planProof:String?=null): Boolean {
+    fun acknowledgeOriginal(c: Context, key: String, expected: String, syncedBatch:String?=null): Boolean {
         val run=runCatching { JSONObject(expected) }.getOrNull() ?: return false
         val batch=run.opt("batchId") as? String ?: return false
         val revision=run.opt("revision") as? Int ?: return false
@@ -595,7 +595,7 @@ internal object MorningReadRun {
         val acknowledged=RunOutbox.acknowledge(before,key,expected,running) ?: return false
         val settings=prefs(c)
         val edit=settings.edit()
-        val proof=planProof ?: runCatching {
+        val proof=runCatching {
             settings.getString("initialDetailPlan",null)?.let { checkedPlan(run,JSONObject(it)) }
         }.getOrNull()
         val cutoff=if(key==RunOutbox.CURRENT && before[RunOutbox.RESUME]==expected &&

@@ -58,14 +58,14 @@ internal object ProductDetailDelivery {
     /** Real callback commit paths, kept separate from HTTP for deterministic local tests.
      * Main-thread serialization also excludes an interleaved reader mutation during the commit. */
     internal fun commitOriginalReceipt(c:Context,session:PhoneDiagnostics.DetailSession,
-                                       original:Pair<String,String>,response:JSONObject,syncedBatch:String?=null,planProof:String?=null):Boolean {
+                                       original:Pair<String,String>,response:JSONObject,syncedBatch:String?=null):Boolean {
         if(Looper.myLooper()!=Looper.getMainLooper())return false
         val run=runCatching { JSONObject(original.second) }.getOrNull() ?: return false
         val batch=run.opt("batchId") as? String ?: return false
         val revision=run.opt("revision") as? Int ?: return false
         if(!DetailUploadReceiptPolicy.confirms(response,batch,revision))return false
         return PhoneDiagnostics.commitDetailReceipt(c,session) {
-            MorningReadRun.acknowledgeOriginal(c,original.first,original.second,syncedBatch,planProof)
+            MorningReadRun.acknowledgeOriginal(c,original.first,original.second,syncedBatch)
         }
     }
     internal fun commitStreamReceipt(c:Context,session:PhoneDiagnostics.DetailSession,
@@ -231,7 +231,6 @@ internal object ProductDetailDelivery {
         network.execute {
             var uploadReceipt:JSONObject?=null
             var syncedBatch:String?=null
-            var planProof:String?=null
             val outcome=runCatching {
                 val status=PhoneDiagnostics.listStatus(c,JSONObject().put("batchId",batch),p.session)
                 val receipt=status.optJSONObject("import")
@@ -242,10 +241,7 @@ internal object ProductDetailDelivery {
                     DetailBatchReceiptPolicy.Decision.UPLOAD -> {
                         if(MorningListResumePolicy.confirmed(batch,status.opt("batchId") as? String,
                             receipt?.opt("batchId") as? String,status.opt("ok")==true,
-                            receipt?.opt("stage") as? String,receipt?.opt("count"))) {
-                            syncedBatch=batch
-                            planProof=MorningReadRun.checkedPlan(run,status)
-                        }
+                            receipt?.opt("stage") as? String,receipt?.opt("count"))) syncedBatch=batch
                         val response=PhoneDiagnostics.uploadDetails(c,JSONObject().put("batchId",batch).put("run",run),p.session)
                         uploadReceipt=response
                         if(DetailUploadReceiptPolicy.confirms(response,run.getString("batchId"),run.getInt("revision")))
@@ -258,7 +254,7 @@ internal object ProductDetailDelivery {
                 when(outcome) {
                     Outcome.SAVED -> {
                         // The original pairing and the exact sent key/raw must still match.
-                        if(response!=null && commitOriginalReceipt(c,p.session,entry,response,syncedBatch,planProof)) {
+                        if(response!=null && commitOriginalReceipt(c,p.session,entry,response,syncedBatch)) {
                             p.saved++
                             next(c,visited,p,completed)
                         } else {
