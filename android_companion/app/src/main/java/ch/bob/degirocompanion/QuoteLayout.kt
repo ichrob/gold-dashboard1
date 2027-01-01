@@ -130,7 +130,14 @@ internal object QuoteLayout {
         val inlineTimes = mutableListOf<String>()
         val expanded = lines.flatMap { line ->
             val texts = line.text.lineSequence().map { it.trim() }.toList()
-            val rows = texts.filter { fullRow.matches(it) }
+            // A compact bid/ask row can be separated by a vertical bar.
+            // Keep the original row for context and accept only two labelled amounts.
+            val rows = texts.map { row ->
+                val cells = row.split('|').map { it.trim() }
+                if (cells.size == 2 && cells.map { cell ->
+                        inline.matchEntire(cell)?.let { DegiroVocabulary.quoteLabel(it.groupValues[1]) }
+                    }.toSet() == setOf("Geld", "Brief")) cells.joinToString(" ") else row
+            }.filter { fullRow.matches(it) }
             if (rows.isEmpty()) listOf(line) else listOf(line) + rows.flatMap { row ->
                 if (DegiroVocabulary.quoteLabel(rowField.find(row)?.groupValues?.get(1).orEmpty())=="Zuletzt")
                     Regex("[0-9]{2}/[0-9]{2}/20[0-9]{2}\\s+[0-9]{2}:[0-9]{2}$").find(row)?.let { inlineTimes += it.value }

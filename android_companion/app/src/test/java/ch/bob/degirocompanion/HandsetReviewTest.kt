@@ -69,4 +69,40 @@ class HandsetReviewTest {
             assertNull(cutoff(full().apply { getJSONArray("results").getJSONObject(9).put(field,value) }))
         }
     }
+    @Test fun nineRowsNeedTheExactSyncedDetailPlan() {
+        val run=full()
+        run.getJSONArray("isins").remove(9)
+        run.getJSONArray("results").remove(9)
+        run.getJSONObject("requestedFields").remove(ids.last())
+        run.getJSONArray("events").getJSONObject(0).put("isin",ids[8])
+        val proof=JSONObject().put("batchId",older).put("ok",true)
+            .put("import",JSONObject().put("batchId",older).put("stage","synced").put("count",10))
+            .put("detailIsins",JSONArray(ids.take(9))).put("detailPlan",JSONArray().apply {
+                ids.take(9).forEach { put(JSONObject().put("isin",it).put("missingFields",JSONArray(listOf("Hebel")))) }
+            })
+        fun eligible()=MorningReadRun.completeCutoff(run.toString(),older,now,proof.toString())
+        assertNull(MorningReadRun.completeCutoff(run.toString(),older,now))
+        assertEquals(now,eligible())
+        proof.getJSONObject("import").put("count",9)
+        assertNull(eligible())
+        proof.getJSONObject("import").put("count",10)
+        proof.getJSONArray("detailIsins").put(0,ids.last())
+        assertNull(eligible())
+        proof.getJSONArray("detailIsins").put(0,ids.first())
+        proof.getJSONArray("detailPlan").getJSONObject(0).put("missingFields",JSONArray(listOf("Brief")))
+        assertNull(eligible())
+        proof.getJSONArray("detailPlan").getJSONObject(0).put("missingFields",JSONArray(listOf("Hebel")))
+        run.getJSONArray("results").getJSONObject(8).put("code","PARTIAL")
+        assertNull(eligible())
+    }
+
+    @Test fun labelledPairNeverUsesLastOrVolume() {
+        fun read(s:String)=QuoteLayout.extract(listOf(QuoteLayout.Line(s,0,0,510,40)))
+        val pair=read("Geldkurs CHF 1,23 | Briefkurs CHF 1,28")
+        assertEquals("1,23",pair["Geld"])
+        assertEquals("1,28",pair["Brief"])
+        assertNull(read("Zuletzt CHF 1,23")["Brief"])
+        assertNull(read("Geldvolumen 1,23 | Briefvolumen 1,28")["Geld"])
+        assertNull(read("Geld 1,23 | Geld 1,25")["Brief"])
+    }
 }

@@ -17,15 +17,15 @@ internal object DegiroVocabulary {
 
     // Deliberately exclude Kaufkurs/Verkaufskurs: whether the user buys or
     // the market maker buys changes their meaning. K/V are action buttons.
-    const val QUOTE_TOKEN = "(?:Geld|Brief|Zuletzt|Bid(?:[ -]?(?:Price|Preis))?|Ask(?:[ -]?(?:Price|Preis))?|Last(?:[ -]?Price)?)"
+    const val QUOTE_TOKEN = "(?:Geld(?:[ -]?kurs)?|Brief(?:[ -]?kurs)?|Zuletzt|Bid(?:[ -]?(?:Price|Preis))?|Ask(?:[ -]?(?:Price|Preis))?|Last(?:[ -]?Price)?)"
 
     private fun simple(value: String) =
         value.trim().trimEnd(':', '：').replace(Regex("[\\s._-]+"), "")
             .uppercase(Locale.ROOT)
 
     fun quoteLabel(value: String): String? = when(simple(value)) {
-        "GELD", "BID", "BIDPRICE", "BIDPREIS" -> "Geld"
-        "BRIEF", "ASK", "ASKPRICE", "ASKPREIS" -> "Brief"
+        "GELD", "GELDKURS", "BID", "BIDPRICE", "BIDPREIS" -> "Geld"
+        "BRIEF", "BRIEFKURS", "ASK", "ASKPRICE", "ASKPREIS" -> "Brief"
         "ZULETZT", "LAST", "LASTPRICE" -> "Zuletzt"
         else -> null
     }

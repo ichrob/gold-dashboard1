@@ -197,7 +197,35 @@ internal object MorningReadRun {
     fun setAutomaticCleanup(c:Context,enabled:Boolean)=
         prefs(c).edit().putBoolean("retainLatestComplete",enabled).commit()
 
-    internal fun completeCutoff(raw:String,syncedBatch:String?,now:Long):Long? = runCatching {
+    // The synced parent has ten products. The server may request fewer detail rows.
+    // Use only the authenticated plan already returned before this exact upload.
+    internal fun checkedPlan(run:JSONObject,status:JSONObject):String? = runCatching {
+        val batch=run.getString("listBatchId")
+        val receipt=status.getJSONObject("import")
+        if(!MorningListResumePolicy.confirmed(batch,status.opt("batchId") as? String,
+            receipt.opt("batchId") as? String,status.opt("ok")==true,
+            receipt.opt("stage") as? String,receipt.opt("count"))) return null
+        val ids=run.getJSONArray("isins")
+        val requested=status.getJSONArray("detailIsins")
+        if(ids.length() !in 1..10 || ids.length()!=requested.length()) return null
+        val ordered=(0 until ids.length()).map { i ->
+            val id=ids.opt(i) as? String ?: return null
+            if(requested.opt(i)!=id) return null
+            id
+        }
+        val entries=SelectiveDetailPlan.parse(status.optJSONArray("detailPlan"),ordered) ?: return null
+        val plan=run.getJSONObject("requestedFields")
+        for(entry in entries) {
+            val names=plan.getJSONArray(entry.isin)
+            if(names.length()!=entry.missingFields.size ||
+                (0 until names.length()).map { names.getString(it) }.toSet()!=entry.missingFields.toSet()) return null
+        }
+        JSONObject().put("batchId",batch).put("ok",true)
+            .put("import",JSONObject().put("batchId",batch).put("stage","synced").put("count",10))
+            .put("detailIsins",requested).put("detailPlan",status.getJSONArray("detailPlan")).toString()
+    }.getOrNull()
+
+    internal fun completeCutoff(raw:String,syncedBatch:String?,now:Long,planProof:String?=null):Long? = runCatching {
         val run=JSONObject(raw)
         if(syncedBatch==null || !syncedBatch.matches(Regex("[a-f0-9]{32}")) ||
             run.opt("listBatchId")!=syncedBatch || run.has("researchOnly") ||
@@ -206,8 +234,9 @@ internal object MorningReadRun {
         val rows=run.getJSONArray("results")
         val plan=run.getJSONObject("requestedFields")
         val events=run.getJSONArray("events")
-        if(start !in 1..now || events.length()==0 || rows.length()!=10 ||
-            run.getJSONArray("isins").length()!=10) return null
+        val n=run.getJSONArray("isins").length()
+        if(start !in 1..now || events.length()==0 || n !in 1..10 || rows.length()!=n) return null
+        if(n<10 && (planProof==null || checkedPlan(run,JSONObject(planProof))==null)) return null
         for(i in 0 until events.length()) {
             if(Instant.parse(events.getJSONObject(i).getString("at")).toEpochMilli() !in start..now) return null
         }
@@ -250,7 +279,7 @@ internal object MorningReadRun {
         val raw=saved.getValue(RunOutbox.RESUME)
         if(raw!=prefs(c).getString("verifiedCompleteReport",null))return emptySet()
         val cutoff=completeCutoff(raw,prefs(c).getString("verifiedListBatch",null),
-            System.currentTimeMillis()) ?: return emptySet()
+            System.currentTimeMillis(),prefs(c).getString("verifiedPlanProof",null)) ?: return emptySet()
         return olderKeys(saved,cutoff)
     }
 
@@ -538,7 +567,7 @@ internal object MorningReadRun {
     /** Native upload ACK: compare the exact sent key and immutable original, not a fresh
      * search by reusable batch/revision. Browser transfer keeps its existing separate API.
      * Called on the main handler while the diagnostic pairing lock is held. */
-    fun acknowledgeOriginal(c: Context, key: String, expected: String, syncedBatch:String?=null): Boolean {
+    fun acknowledgeOriginal(c: Context, key: String, expected: String, syncedBatch:String?=null,planProof:String?=null): Boolean {
         val run=runCatching { JSONObject(expected) }.getOrNull() ?: return false
         val batch=run.opt("batchId") as? String ?: return false
         val revision=run.opt("revision") as? Int ?: return false
@@ -549,11 +578,11 @@ internal object MorningReadRun {
         val edit=settings.edit()
         val cutoff=if(key==RunOutbox.CURRENT && before[RunOutbox.RESUME]==expected &&
             settings.getString("automaticRereadBatch",null)==batch)
-            completeCutoff(expected,syncedBatch,System.currentTimeMillis()) else null
+            completeCutoff(expected,syncedBatch,System.currentTimeMillis(),planProof) else null
         val after=if(cutoff!=null && cutoff>settings.getLong("verifiedReportAt",0L)) {
             // Preserve the last fully verified report even when a later partial replaces RESUME.
             edit.putString("verifiedCompleteReport",expected).putString("verifiedListBatch",syncedBatch)
-                .putLong("verifiedReportAt",cutoff)
+                .putLong("verifiedReportAt",cutoff).putString("verifiedPlanProof",planProof)
             if(automaticCleanup(c)) acknowledged-olderKeys(acknowledged,cutoff) else acknowledged
         } else acknowledged
         (before.keys-after.keys).forEach { edit.remove(it) }
