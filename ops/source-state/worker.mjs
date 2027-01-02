@@ -1413,16 +1413,57 @@ export function externalMtf(rows, frame, now) {
     rsi:Number(rsi.toFixed(2)),score,ageMs:age,fresh:true,openTime:latest};
 }
 
+// Read-only H4 context from the same verified memo snapshot. Never persist derived prices.
+export function h4Context(frames, now) {
+  const H=3600000, step=4*H, end=Math.floor(now/step)*step;
+  const rows=frames['4h'].slice(-3).map(JSON.parse);
+  const blocked={available:false,reason:'unverified-gap'};
+  if(!rows.length || !Number.isSafeInteger(end)) return blocked;
+  const valid=(b,t)=>b.openTime===t && b.instrument==='XAU/USD' &&
+    b.source===candleSource.biquote && b.isOpen===false && !b.estimated &&
+    b.providerIsOpen!==true && ['open','high','low','close'].every(k=>Number.isFinite(b[k])&&b[k]>0) &&
+    b.low<=Math.min(b.open,b.close) && b.high>=Math.max(b.open,b.close);
+  if(rows.some((b,i)=>!valid(b,b.openTime)||!Number.isSafeInteger(b.openTime)||
+    b.openTime%step || b.openTime>=end || (i && rows[i-1].openTime>=b.openTime))) return blocked;
+  const first=rows[0].openTime;
+  if(end-first>16*step) return blocked;
+  const missing=[];
+  for(let t=first;t<end;t+=step) if(!rows.some(b=>b.openTime===t)) missing.push(t);
+  if(!missing.length) return {available:rows.length===3,derived:[]};
+  const inputs=['1h','15m'].map(tf=>frames[tf].slice(-260).map(JSON.parse));
+  const derived=[],weekend=[];
+  for(const t of missing) {
+    let bar;
+    for(const [i,series] of inputs.entries()) {
+      const n=i?16:4;
+      const group=series.filter(b=>b.openTime>=t && b.openTime<t+step);
+      if(group.length!==n || !group.every((b,j)=>valid(b,t+j*step/n))) continue;
+      bar={openTime:t,open:group[0].open,high:Math.max(...group.map(b=>b.high)),
+        low:Math.min(...group.map(b=>b.low)),close:group.at(-1).close,
+        derivedFrom:i?'biquote/15m':'biquote/1h',isOpen:false,derived:true};
+      break;
+    }
+    if(bar) derived.push(bar);
+    else if([0,6].includes(new Date(t).getUTCDay()) &&
+      new Date(t+step-1).getUTCDay()===new Date(t).getUTCDay() &&
+      !(new Date(t).getUTCDay()===0 && new Date(t).getUTCHours()>=20)) weekend.push(t);
+    else return blocked;
+  }
+  if(weekend.length) return {...blocked,reason:'weekend-session-unverified',weekend,derived};
+  return {available:rows.length+derived.length>=3,derived};
+}
+
 async function candleResults(db, now) {
   const {results}=await db.prepare(`SELECT m.source_key,m.revision,m.payload,h.digest FROM bob_candle_window_memo_v1 m
     JOIN bob_candle_d1_head_v1 h ON m.source_key=h.source_key AND m.revision=h.revision
     WHERE m.source_key IN ('biquote/5m','biquote/15m','biquote/1h','biquote/4h')`).all();
-  const scores={},revisions={};
+  const scores={},revisions={},frames={};
   for(const row of results) {
     const frame=row.source_key.split('/')[1];
     const series=JSON.parse(row.payload);
     if(await candleHash('['+series.join(',')+']')!==row.digest)
       return new Response(null,{status:503,headers});
+    frames[frame]=series;
     scores[frame]=externalMtf(series,frame,now);
     revisions[frame]=row.revision;
   }
@@ -1432,7 +1473,7 @@ async function candleResults(db, now) {
   const overall=valid && setup===timing ? setup:'NEUTRAL';
   const reason=!valid?'Intraday-MTF unvollständig oder veraltet':setup==='NEUTRAL'?'15m-Setup neutral':
     setup!==timing?'5m bestätigt das 15m-Setup nicht':'Intraday: 15m Setup · 5m Einstieg · 1h/4h Kontext';
-  return Response.json({overall,valid,results:scores,revisions,source:'biquote',verifiedAt:new Date(now).toISOString(),
+  return Response.json({overall,valid,results:scores,h4Recovery:h4Context(frames,now),revisions,source:'biquote',verifiedAt:new Date(now).toISOString(),
     hierarchy:{regime:scores['4h'].dir,trend:scores['1h'].dir,setup,timing,bias:overall==='LONG'?1:overall==='SHORT'?-1:0,reason}},
     {headers});
 }
