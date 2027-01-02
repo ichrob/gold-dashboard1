@@ -4,6 +4,28 @@ export const upsert = `INSERT INTO bob_weekly_inputs_v1(kind,slot,rev,day,valid,
  FROM json_each(?) WHERE true ON CONFLICT(kind,slot) DO UPDATE SET rev=excluded.rev,day=excluded.day,
  valid=excluded.valid,price=excluded.price,eligible=excluded.eligible,original_at=excluded.original_at,
  completed=excluded.completed,sign=excluded.sign WHERE excluded.rev>bob_weekly_inputs_v1.rev`;
+// The day index need not be rewritten when only the revision or projection changes.
+// The first statement never SETs day/kind/slot. The existing upsert then handles
+// new keys or changed days (including tombstones) in the same atomic batch.
+export const sameDayUpdate = `UPDATE bob_weekly_inputs_v1 AS current
+ SET rev=value->>2,valid=value->>4,price=value->>5,eligible=value->>6,
+ original_at=value->>7,completed=value->>8,sign=value->>9
+ FROM json_each(?) WHERE current.kind=value->>0 AND current.slot=value->>1
+ AND current.day IS value->>3 AND current.rev<value->>2`;
+
+// The existing upsert's final state is the greatest revision per key; the
+// first equal revision wins. Normalizing prevents the two batch statements
+// from applying intermediate revisions out of order. Never merge distinct keys.
+export function latestSyncRows(rows){
+    const byKind=new Map();
+    for(const row of rows){
+        let slots=byKind.get(row[0]);
+        if(!slots) byKind.set(row[0],slots=new Map());
+        const prior=slots.get(row[1]);
+        if(!prior||row[2]>prior[2]) slots.set(row[1],row);
+    }
+    return [...byKind.values()].flatMap(slots=>[...slots.values()]);
+}
 export const summarize = `SELECT day,
  count(*) FILTER(WHERE kind='o') observed, count(*) FILTER(WHERE kind='o' AND valid) valid,
  max(slot) FILTER(WHERE kind='o') lastSlot, max(price) FILTER(WHERE kind='o' AND valid) lastValidSourceAt,
@@ -25,7 +47,8 @@ export default {
         if(!Array.isArray(data)||!data.length||data.length>256||data.some(r=>!Array.isArray(r)||r.length!==10||
           !['o','t'].includes(r[0])||!Number.isSafeInteger(r[1])||!Number.isSafeInteger(r[2])||
           (r[3]!==null&&!/^\d{4}-\d{2}-\d{2}$/.test(r[3])))) return reply(null,400);
-        await db.prepare(upsert).bind(JSON.stringify(data)).run();
+        const encoded=JSON.stringify(latestSyncRows(data));
+        await db.batch([db.prepare(sameDayUpdate).bind(encoded),db.prepare(upsert).bind(encoded)]);
         return reply({ok:true});
     }
     if(path==='/calculate'){
@@ -61,3 +84,4 @@ export default {
     return reply(null,400);
  }
 };
+
