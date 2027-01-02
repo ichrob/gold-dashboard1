@@ -14,7 +14,7 @@ from cloudflare_d1_budget import (
 
 
 def fixture(now):
-    return D1Budget(now, day_start(now), 0, 0, 0, 0, 0, True, True, True)
+    return D1Budget(now, day_start(now), 0, 0, 0, 0, 0, True, True, True, 2000)
 
 
 class AdmissionTests(unittest.TestCase):
@@ -39,6 +39,25 @@ class AdmissionTests(unittest.TestCase):
         self.assertEqual(self.check(replace(self.snapshot,
             account_storage_upper=ACCOUNT_STORAGE_CAP)), "account-storage-cap")
         self.assertEqual(self.check(reserved=(REQUEST_CAP, 0, 0, 0)), "request-cap")
+
+    def test_operational_cap_and_protected_future_writes(self):
+        self.assertEqual(WRITE_CAP, 58_000)
+        for reserve in (1, 2000, 10000):
+            snap=replace(self.snapshot, essential_future_writes_upper=reserve,
+                         rows_written_upper=WRITE_CAP-reserve-8)
+            self.assertEqual(self.check(snap), "allowed")
+            self.assertEqual(self.check(snap,rows_written=9), "write-cap")
+            self.assertEqual(self.check(snap,reserved=(0,0,1,0)), "write-cap")
+        for unknown in (None, 0, -1, True, 1.5, WRITE_CAP+1):
+            self.assertEqual(self.check(replace(self.snapshot,
+                essential_future_writes_upper=unknown)), "essential-write-reserve-unverified")
+        # Known spent writes alone may exhaust the goal; read-only pilot
+        # checks do not need a guessed future write allowance.
+        snap=replace(self.snapshot, rows_written_upper=WRITE_CAP,
+                     essential_future_writes_upper=None)
+        self.assertEqual(self.check(snap,rows_written=0,storage_bytes=0), "allowed")
+        self.assertEqual(self.check(replace(snap,rows_written_upper=WRITE_CAP+1),
+            rows_written=0,storage_bytes=0), "write-cap")
 
     def test_unknown_stale_and_period(self):
         self.assertEqual(self.check(replace(self.snapshot, coverage_verified=False)), "coverage-unverified")

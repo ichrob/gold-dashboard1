@@ -78,7 +78,7 @@ class PilotIntegrationTests(unittest.TestCase):
         start=day_start(now)
         if now.astimezone(timezone.utc)>=start+timedelta(days=1,minutes=-2):
             self.skipTest("period rollover guard")
-        self.d1=D1Budget(now,start,0,0,0,0,0,True,True,True)
+        self.d1=D1Budget(now,start,0,0,0,0,0,True,True,True,2000)
         self.queue=QueueBudget(now,start,0,0,True,True,True)
         self.records={}
         self.messages=[]

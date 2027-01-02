@@ -12,7 +12,7 @@ from datetime import datetime, timedelta, timezone
 ACCOUNT_STORAGE_CAP = 4_500_000_000
 PILOT_STORAGE_CAP = 16 * 1024 * 1024
 READ_CAP = 4_500_000
-WRITE_CAP = 90_000
+WRITE_CAP = 58_000  # internal operational target; 2,000 below the 60k boundary
 REQUEST_CAP = 1_000  # internal limit, not a Cloudflare billing quota
 MAX_AGE = timedelta(minutes=5)
 ROLLOVER_GUARD = timedelta(minutes=2)
@@ -31,6 +31,11 @@ class D1Budget:
     coverage_verified: bool = False
     free_plan_verified: bool = False
     catalog_schema_verified: bool = False
+    # Upper bound for all remaining essential writes, including in-flight
+    # and index/trigger amplification, independent of already counted usage.
+    # Unknown never authorizes new OPTIONAL writing. This pilot does not
+    # gate essential writers or grant budget to other clients.
+    essential_future_writes_upper: int | None = None
 
 
 def day_start(now):
@@ -72,7 +77,18 @@ def admission(snapshot, now, *, requests, rows_read, rows_written,
         return "request-cap"
     if snapshot.rows_read_upper + reads + rows_read > READ_CAP:
         return "read-cap"
-    if snapshot.rows_written_upper + writes + rows_written > WRITE_CAP:
+    # Optional catalog writes may use only the room left after protecting
+    # the independently bounded essential remainder of today's UTC day.
+    # No new D1 accounting writes, optimistic zero or automatic rollover.
+    essential = snapshot.essential_future_writes_upper
+    if rows_written:
+        if type(essential) is not int or not 0 < essential <= WRITE_CAP:
+            return "essential-write-reserve-unverified"
+        if snapshot.rows_written_upper + writes + rows_written + essential > WRITE_CAP:
+            return "write-cap"
+    elif snapshot.rows_written_upper + writes > WRITE_CAP:
+        # Above target, even optional reads keep the pre-existing fail-closed
+        # pilot behavior. Essential live readers never pass through this gate.
         return "write-cap"
     if snapshot.account_storage_upper + stored + storage_bytes > ACCOUNT_STORAGE_CAP:
         return "account-storage-cap"
