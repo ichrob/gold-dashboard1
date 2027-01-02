@@ -32,6 +32,41 @@ class HoldingQuotesTests(unittest.TestCase):
         self.assertFalse(future['current'])
         self.assertFalse(q.parse_sg(product,[],SG_ISIN,'EUR',NOW)['current'])
 
+
+    def test_sg_earlier_bid_only_does_not_discard_later_original_pair(self):
+        product=dict(Isin=SG_ISIN,Id=1,Currency='EUR',ExchangeCode='CBDE',Status=129,ProductClassificationId=44100)
+        first=dict(Bid=10,Ask=0,Date=(NOW-timedelta(seconds=30)).isoformat())
+        last=dict(Bid=11,Ask=12,Date=NOW.isoformat())
+        out=q.parse_sg(product,[first,last],SG_ISIN,'EUR',NOW)
+        self.assertTrue(out['current'])
+        self.assertEqual((out['bid'],out['ask']),('11','12'))
+        self.assertEqual(out['bidAt'],NOW.isoformat())
+        self.assertEqual(out['askAt'],NOW.isoformat())
+        self.assertFalse(out['tradeApproved']);self.assertFalse(out['isDegiroQuote'])
+
+    def test_sg_latest_bid_only_never_borrows_earlier_ask(self):
+        product=dict(Isin=SG_ISIN,Id=1,Currency='EUR',ExchangeCode='CBDE',Status=1)
+        earlier=dict(Bid=10,Ask=11,Date=(NOW-timedelta(seconds=30)).isoformat())
+        one=dict(Bid=12,Ask=0,Date=NOW.isoformat())
+        out=q.parse_sg(product,[earlier,one],SG_ISIN,'EUR',NOW)
+        self.assertEqual(out['code'],'ONE_SIDED')
+        self.assertTrue(out['bidFresh'])
+        self.assertFalse(out['askFresh']);self.assertFalse(out['current'])
+        self.assertEqual(out['bid'],'12')
+        self.assertEqual(out['bidAt'],NOW.isoformat())
+        self.assertIsNone(out['ask']);self.assertIsNone(out['askAt'])
+        self.assertFalse(out['tradeApproved']);self.assertFalse(out['isDegiroQuote'])
+        stale=q.freshness(out,NOW+timedelta(seconds=91))
+        self.assertEqual(stale['code'],'STALE_BID_ONLY')
+        self.assertFalse(stale['current'])
+        future=q.parse_sg(product,[dict(one,Date=(NOW+timedelta(seconds=1)).isoformat())],SG_ISIN,'EUR',NOW)
+        self.assertFalse(future['current']);self.assertFalse(future['bidFresh'])
+        for bad in (dict(one,Ask=-1),dict(one,Ask=11),dict(one,Bid=0),dict(one,Ask=None)):
+            with self.assertRaises(ValueError):q.parse_sg(product,[earlier,bad],SG_ISIN,'EUR',NOW)
+        with self.assertRaises(ValueError):q.parse_sg(product,[one,earlier],SG_ISIN,'EUR',NOW)
+        ended=q.parse_sg(dict(product,Status=2),[one],SG_ISIN,'EUR',NOW)
+        self.assertEqual(ended['code'],'ENDED');self.assertFalse(ended['current'])
+
     def test_valuation_difference_is_never_verified_broker_price(self):
         observation = dict(isin=SG_ISIN,currency='EUR',identityVerified=True,
                            kind='issuer-chart',bid='5',ask='6',
