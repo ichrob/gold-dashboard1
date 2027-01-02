@@ -21,6 +21,18 @@ import java.time.Instant
 
 /** Explicit one-minute reading request or accessibility button; only bounded scroll actions on validated product pages. */
 class ProductReadService : AccessibilityService() {
+    private val goldWindow = GoldWindowLease()
+    private fun fullGoldRead() = GoldSearchRun.running && GoldSearchRun.searchOnlyQuery == null &&
+        PhoneRemote.active()
+
+    private fun missingGoldWindow(otherApp: Boolean) {
+        if (!fullGoldRead()) return
+        navigationStability.clear()
+        if (goldWindow.unavailable(SystemClock.elapsedRealtime(), otherApp)) {
+            Toast.makeText(this, "Goldliste wartet. Bitte DEGIRO im Vordergrund lassen.", Toast.LENGTH_LONG).show()
+        }
+    }
+
     private val navigationStability=ReadNavigationStability()
     private val symbolMemory by lazy { getSharedPreferences("degiro_symbol_identity_v1", MODE_PRIVATE) }
     private var writtenSearchNode: AccessibilityNodeInfo? = null
@@ -594,10 +606,12 @@ class ProductReadService : AccessibilityService() {
                 ProductReadSession.put(ProductScreenEvidence.Result(message = "Leseprüfung am Zeit- oder Versuchslimit beendet. Kein fertig geprüfter Entwurf; bitte Diagnose prüfen."), SystemClock.elapsedRealtime())
             }
             if(GoldSearchRun.running) {
-                GoldSearchRun.stop(lastNavigationIssue.ifEmpty { if(outcome!=null) "READ_TIMEOUT" else "STOPPED" },Instant.now().toString())
+                val missing = if (outcome != null && GoldSearchRun.searchOnlyQuery == null) goldWindow.failure else ""
+                GoldSearchRun.stop(missing.ifEmpty { lastNavigationIssue.ifEmpty { if(outcome!=null) "READ_TIMEOUT" else "STOPPED" } },Instant.now().toString())
                 ProductReadSession.put(ProductScreenEvidence.Result(message=GoldSearchRun.query+"-Suche beendet: "+MorningReadUiPolicy.reason(GoldSearchRun.lastCode.orEmpty())),SystemClock.elapsedRealtime())
                 PhoneDiagnostics.queue(this)
             }
+            goldWindow.reset()
             pageReader.reset()
             releaseScreen()
             handler.removeCallbacks(pendingRead)
@@ -612,6 +626,8 @@ class ProductReadService : AccessibilityService() {
             PhoneDiagnostics.queue(this)
         }
         ProductReadRequest.onStarted = {
+            goldWindow.reset()
+            navigationStability.clear()
             DegiroRamTelemetry.start(this)
             batchReadWindow = null
             batchResultOpened = false
@@ -1269,7 +1285,7 @@ class ProductReadService : AccessibilityService() {
         super.onDestroy()
     }
     /** Never inspect a background window or traverse another app's content. */
-    private fun productRoot(record: Boolean): AccessibilityNodeInfo? {
+    private fun productRoot(record: Boolean, allowGoldIme: Boolean = false): AccessibilityNodeInfo? {
         fun note(outcome: ProductReadDiagnostics.Outcome) { if (record) ProductReadDiagnostics.record(outcome) }
         // WebView scrolls can leave cached offscreen nodes marked visible. Re-read the
         // tree before detail navigation; never use a failed refresh to authorize a tap.
@@ -1279,8 +1295,40 @@ class ProductReadService : AccessibilityService() {
                 else ProductReadDiagnostics.Outcome.NAVIGATION_CACHE_FAILED)
             if(!refreshed)return null
         }
+        if (record && allowGoldIme && fullGoldRead() && !listBusy && android.os.Build.VERSION.SDK_INT >= 33) {
+            if (!runCatching { clearCache() }.getOrDefault(false)) {
+                note(ProductReadDiagnostics.Outcome.NAVIGATION_CACHE_FAILED)
+                return null
+            }
+        }
         val direct = rootInActiveWindow
         if (direct != null) {
+            if (allowGoldIme && fullGoldRead() && direct.packageName?.toString()!=ProductScreenEvidence.PACKAGE) {
+                val session = PhoneRemote.sessionId()
+                val id = goldWindow.candidate(session)
+                if (id != null) {
+                    val visible = windows
+                    try {
+                        val ime = visible.singleOrNull { it.id == direct.windowId &&
+                            it.type == AccessibilityWindowInfo.TYPE_INPUT_METHOD }
+                        val app = visible.singleOrNull { it.id == id &&
+                            it.type == AccessibilityWindowInfo.TYPE_APPLICATION }
+                        if (ime != null && app != null && goldWindow.accepts(session, app.id,
+                            app.isFocused || app.isActive, ime.layer > app.layer,
+                            visible.any { it.layer > app.layer && it.id != ime.id }) &&
+                            fullGoldRead() && session == PhoneRemote.sessionId()) {
+                            val broker = app.root
+                            if (broker != null && broker.windowId == id &&
+                                broker.packageName?.toString() == ProductScreenEvidence.PACKAGE) {
+                                direct.recycle()
+                                note(ProductReadDiagnostics.Outcome.WINDOW_ROOT)
+                                return broker
+                            }
+                            broker?.recycle()
+                        }
+                    } finally { visible.forEach { it.recycle() } }
+                }
+            }
             // A Samsung IME can own the active root after the Gold field opens.
             // Resolve only the same broker window from this research session.
             if(direct.packageName?.toString()!=ProductScreenEvidence.PACKAGE &&
@@ -1358,12 +1406,20 @@ class ProductReadService : AccessibilityService() {
         if (!getSharedPreferences("product_reader", MODE_PRIVATE).getBoolean("enabled", false)) { ProductReadRequest.cancel(); return }
         if (!(getSystemService(POWER_SERVICE) as PowerManager).isInteractive || (getSystemService(KEYGUARD_SERVICE) as KeyguardManager).isKeyguardLocked) { ProductReadRequest.cancel(); ProductReadDiagnostics.record(ProductReadDiagnostics.Outcome.LOCKED); return }
         val result = runCatching {
-            val root = productRoot(record = true)
-                ?: return@runCatching ProductScreenEvidence.Result(message = "Android liefert gerade keinen Fensterinhalt. Ursache noch ungeklärt; dies beweist keine DEGIRO-Sperre.")
+            val root = productRoot(record = true, allowGoldIme = automatic)
+            if (root == null) {
+                missingGoldWindow(false)
+                return@runCatching ProductScreenEvidence.Result(message = "Android liefert gerade keinen Fensterinhalt. Ursache noch ungeklärt; dies beweist keine DEGIRO-Sperre.")
+            }
             val scrollNodes = mutableListOf<AccessibilityNodeInfo>()
             val capabilities = mutableListOf<ProductScrollPolicy.Capability>()
             val symbolContainers = mutableListOf<Pair<String, List<Int>>>()
             try {
+                if (fullGoldRead()) {
+                    if (root.packageName?.toString() == ProductScreenEvidence.PACKAGE)
+                        goldWindow.usable(root.windowId)
+                    else missingGoldWindow(true)
+                }
                 // Returning to Bob must not erase the last DEGIRO rejection or draft.
                 if (root.packageName?.toString() != ProductScreenEvidence.PACKAGE) {
                     if (pageReader.anchored) {
@@ -3578,7 +3634,7 @@ class ProductReadService : AccessibilityService() {
                         lastNavigationIssue="CATEGORY_NO_PROGRESS";record(lastNavigationIssue)
                         ProductReadRequest.cancel();return true
                     }
-                    val current=productRoot(false)
+                    val current=productRoot(false, allowGoldIme = gold && !searchOnly)
                     val safe=current?.windowId==root.windowId && current?.packageName?.toString()==ProductScreenEvidence.PACKAGE
                     current?.recycle()
                     if(!safe) return true
@@ -3618,6 +3674,9 @@ class ProductReadService : AccessibilityService() {
                     else if(action.kind==MorningReadPolicy.Kind.CATEGORY_SCROLL) scrollCategories(node)
                     else if(action.kind==MorningReadPolicy.Kind.CATEGORY) tapRecognizedSearch(root.windowId,category=true)
                     else node.performAction(AccessibilityNodeInfo.ACTION_CLICK)
+                    if (success && gold && !searchOnly && fullGoldRead() &&
+                        action.kind in setOf(MorningReadPolicy.Kind.SEARCH, MorningReadPolicy.Kind.FOCUS,
+                            MorningReadPolicy.Kind.QUERY)) goldWindow.anchor(PhoneRemote.sessionId(), root.windowId)
                     if(success) navigationStability.clear()
                     if(success && action.kind==MorningReadPolicy.Kind.RESULT) batchResultOpened=true
                     if(success && searchOnly && action.kind==MorningReadPolicy.Kind.CATEGORY) searchCategoryTappedAt=SystemClock.elapsedRealtime()
