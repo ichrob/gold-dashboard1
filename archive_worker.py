@@ -33,7 +33,11 @@ def readiness():
 
 
 def status():
-    return {**readiness(), **_STATE} if _THREAD else readiness()
+    view = {**readiness(), **_STATE} if _THREAD else readiness()
+    if isinstance(view.get('receipt'), dict):
+        view['receipt'] = {k: v for k, v in view['receipt'].items()
+                           if k != 'restoredJournalRowSha256'}
+    return view
 
 
 def metadata_db():

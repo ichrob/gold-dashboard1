@@ -243,7 +243,14 @@ def run(source_dsn, restore_dsn, work_directory, drive, *, temporary_session=Fal
             drive.download(file_id, downloaded)
     progress('remote-restore')
     with _traffic_phase('remote-restore', segments=result.get('tables')):
-        receipt = archive.restore_check(downloaded, checksum, restore_dsn, temporary_session=temporary_session)
+        receipt = archive.restore_check(
+            downloaded, checksum, restore_dsn, temporary_session=temporary_session,
+            journal_witness=(encrypted and recovery_verified and
+                             isolation == 'separate-database-instance' and
+                             target_policy == 'aiven-uri-validated' and
+                             os.environ.get('BOB_RESTORED_JOURNAL_WITNESS') == '1'))
+    # Local maintenance metadata only. Never put row digests in Drive sidecars.
+    hashes = receipt.pop('restoredJournalRowSha256', None)
     receipt.update(archiveZipBytes=zip_bytes, archiveZipReserveBytes=archive.MAX_BYTES-zip_bytes,
         compactSegments=result.get('compactSegments', 0), restoreIsolation=isolation, restoreTargetPolicy=target_policy,
         driveFileId=file_id, driveFolderId=getattr(drive, 'folder_id', FOLDER_ID),
@@ -272,6 +279,8 @@ def run(source_dsn, restore_dsn, work_directory, drive, *, temporary_session=Fal
     # Database originals and the durable Drive archive remain untouched.
     downloaded.unlink()
     path.unlink(missing_ok=True)
+    if hashes:
+        receipt['restoredJournalRowSha256'] = hashes
     return dict(**receipt, receiptFileId=receipt_id, driveHttpRequests=getattr(drive, 'request_count', None))
 
 
@@ -285,4 +294,5 @@ if __name__ == '__main__':
         print(json.dumps(dict(status='blocked-or-failed', errorType=type(error).__name__,
                               evidenceDeleted=False, deletionPermitted=False)))
         raise SystemExit(1)
+    result.pop('restoredJournalRowSha256', None)
     print(json.dumps(result, sort_keys=True))
