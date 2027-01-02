@@ -62,6 +62,7 @@ internal object MorningReadUiPolicy {
         "SEARCH_RETRY_PARENT" -> "Übergeordnete Suchfläche prüfen"
         "CONNECTION_ERROR" -> "DEGIRO zeigt einen Verbindungsfehler. Lauf angehalten; nach wiederhergestellter Verbindung erneut starten."
         "SEARCH_MISSING" -> "DEGIRO-Suche nicht erkannt"
+        "LIST_CAPTURE_WINDOW_CHANGED" -> "DEGIRO-Fenster gewechselt. Beim Einlesen DEGIRO im Vordergrund lassen."
         "SEARCH_TREE_EMPTY" -> "Android liefert keine lesbare Suchbeschriftung"
         "SEARCH_NOT_ACTIONABLE" -> "Suchbeschriftung erkannt, aber keine bedienbare Suchfläche"
         "GOLD_IDENTITIES_MISSING" -> "Goldsuche geöffnet; noch keine eindeutigen Goldhebel-Treffer mit sichtbarer ISIN"
