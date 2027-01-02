@@ -12,6 +12,7 @@ from pathlib import Path
 import sys
 from urllib.request import Request, build_opener
 
+from b2_archive_admission import list_first_page_versions
 from verify_archive import verify_download
 
 ROOT = Path(__file__).resolve().parents[3]
@@ -72,9 +73,10 @@ def inspect_access():
     return scope_status(native_authorization()["apiInfo"]["storageApi"])
 
 
-def verify_native_private_bucket():
+def verify_native_private_bucket(check_reserve):
     # Scope the metadata query to the fixed B2 bucket. Never forward the native
     # token to a URL supplied by a response or follow a redirect.
+    check_reserve()
     auth = native_authorization()
     storage = auth["apiInfo"]["storageApi"]
     endpoint = "https://api003.backblazeb2.com"
@@ -84,6 +86,7 @@ def verify_native_private_bucket():
     request = Request(endpoint + "/b2api/v4/b2_list_buckets",
                       data=json.dumps({"accountId": auth["accountId"], "bucketId": bucket_id}).encode(),
                       headers={"Authorization": auth["authorizationToken"], "Content-Type": "application/json"})
+    check_reserve()
     with build_opener(NoRedirect()).open(request, timeout=12) as response:
         raw = response.read(65537)
     if len(raw) > 65536:
@@ -216,20 +219,24 @@ def reserve_upload():
 
 
 def assert_no_remote_version(client):
-    versions = client.list_object_versions(Bucket=BUCKET, Prefix=KEY, MaxKeys=2)
-    if versions.get("IsTruncated") or versions.get("Versions") or versions.get("DeleteMarkers"):
+    if list_first_page_versions(client, BUCKET, KEY):
         raise ValueError("Prior B2 version or hide marker requires owner review")
 
 
 def archive(client, reader, storage, *, allow_new, recheck_reserve=None):
     location = dict(Bucket=BUCKET, Key=KEY)
+
+    def check_reserve():
+        return storage if recheck_reserve is None else recheck_reserve()
+
+    check_reserve()
     try:
         acl = client.get_bucket_acl(Bucket=BUCKET)
     except client.exceptions.ClientError as exc:
         if (exc.response["ResponseMetadata"]["HTTPStatusCode"] != 403
                 or exc.response["Error"]["Code"] != "AccessDenied"):
             raise
-        verify_native_private_bucket()
+        verify_native_private_bucket(check_reserve)
     else:
         owner = acl["Owner"]["ID"]
         if not owner or not acl["Grants"] or any(
@@ -237,6 +244,7 @@ def archive(client, reader, storage, *, allow_new, recheck_reserve=None):
             for g in acl["Grants"]
         ):
             raise ValueError("Private owner-only B2 bucket unconfirmed")
+    check_reserve()
     try:
         head = client.head_object(**location)
     except client.exceptions.ClientError as exc:
@@ -249,15 +257,17 @@ def archive(client, reader, storage, *, allow_new, recheck_reserve=None):
             raise ValueError("A new B2 checkpoint requires existing write and list permissions")
         # A hidden current version can make HEAD return 404. Check versions
         # before publication so an ambiguity never creates a second generation.
+        current_storage = check_reserve()
         assert_no_remote_version(client)
-        if storage < GZIP_BYTES:
+        if current_storage < GZIP_BYTES:
             raise ValueError("Insufficient verified free B2 storage")
         packed = build(reader())
-        if recheck_reserve is not None and recheck_reserve() < GZIP_BYTES:
+        if check_reserve() < GZIP_BYTES:
             raise ValueError("Insufficient verified free B2 storage before upload")
         reserve_upload()
+        check_reserve()
         assert_no_remote_version(client)
-        if recheck_reserve is not None and recheck_reserve() < GZIP_BYTES:
+        if check_reserve() < GZIP_BYTES:
             raise ValueError("Insufficient verified free B2 storage before upload")
         put = client.put_object(**location, Body=packed, ContentType="application/gzip",
                                 ServerSideEncryption="AES256", ContentLength=len(packed),
@@ -270,8 +280,7 @@ def archive(client, reader, storage, *, allow_new, recheck_reserve=None):
     if not isinstance(version, str) or not version or version == "null":
         raise ValueError("B2 object version not confirmed")
     location["VersionId"] = version
-    if recheck_reserve is not None:
-        recheck_reserve()
+    check_reserve()
     download = client.get_object(**location)
     if download.get("VersionId") != version or download.get("ContentLength") != GZIP_BYTES:
         download["Body"].close()
@@ -298,15 +307,19 @@ if __name__ == "__main__":
         if not key or not key.isascii() or not key.isprintable() or " " in key:
             raise ValueError("Invalid journal key format")
         os.environ["B2_APPLICATION_KEY"] = key
+        checkpoint = os.environ.get("JOURNAL_MODE") == "journal-checkpoint"
+        proof = os.environ.get("JOURNAL_FREE_RESERVE")
+
+        def recheck_reserve():
+            return free_reserve(proof, datetime.now(timezone.utc))
+
+        if checkpoint:
+            reserve = recheck_reserve()
         scope = inspect_access()
         print(json.dumps({"journalAccess": scope}, sort_keys=True))
-        if os.environ.get("JOURNAL_MODE") == "journal-checkpoint":
+        if checkpoint:
             if not all(scope[k] for k in ("regionMatches","bucketAllowed","prefixAllowed","readFiles")):
                 raise ValueError("B2 key does not cover the fixed journal target")
-            proof = os.environ.get("JOURNAL_FREE_RESERVE")
-            def recheck_reserve():
-                return free_reserve(proof, datetime.now(timezone.utc))
-            reserve = recheck_reserve()
             result = archive(journal_client(), read_turso, reserve,
                              allow_new=scope["listFiles"] and scope["writeFiles"],
                              recheck_reserve=recheck_reserve)

@@ -58,6 +58,23 @@ class RestoreTest(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, "compact journal references"):
                 restore(source.encode(), directory, require_compact=True)
 
+    def test_compact_sample_requires_original_event_even_without_schema_foreign_key(self):
+        schema = self.schema.replace(
+            " REFERENCES bob_operations_v1(id) ON DELETE CASCADE", "")
+        dictionary = """INSERT INTO bob_health_flags_v2 VALUES('job','[["job",1,0]]',1,0);"""
+        sample = """INSERT INTO bob_health_samples_v2 VALUES('[["job",1,0]]',1,'evt');"""
+        original = """INSERT INTO bob_operations_v1 VALUES(
+            'evt','health',1,2,'{"payload":{"evidenceVersion":2,"goodCodes":["job"]}}');"""
+        with tempfile.TemporaryDirectory() as directory:
+            counts = restore((schema + dictionary + original + sample).encode(),
+                             directory, require_compact=True)
+            self.assertEqual(counts["bob_health_samples_v2"], 1)
+        for has_dictionary in (False, True):
+            rows = dictionary + sample if has_dictionary else sample
+            with self.subTest(has_dictionary=has_dictionary), tempfile.TemporaryDirectory() as directory:
+                with self.assertRaisesRegex(ValueError, "compact journal references"):
+                    restore((schema + rows).encode(), directory, require_compact=True)
+
     def test_original_health_semantics_match_both_storage_forms(self):
         payload = '{"payload":{"evidenceVersion":2,"goodCodes":["job","job",7],"badCodes":["job"]}}'
         original = f"INSERT INTO bob_operations_v1 VALUES('evt','health',1,2,'{payload}');"

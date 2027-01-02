@@ -8,7 +8,7 @@ Lokal: npm ci und node --test staging.test.mjs. Der Test verwendet echtes lokale
 
 D1-Zwischenstand am 30. November: 83.663 geschriebene Zeilen, davon 83.624 im Forschungskatalog. Von 14 bis 15 Uhr UTC: 5.088 Writes. Die abgefragten Pläne verwenden den zusammengesetzten Code-Schlüssel, bob_operations_sample, bob_operations_age und bob_status_views_recent. Diese vier Indizes unterstützen produktive Abfragen.
 
-Ein konsistenter Export muss mindestens die vier Tabellen bob_operations_v1, bob_operation_codes_v1, bob_repairs_v1 und bob_status_views_v1 enthalten. B2-Free-Kapazität einschließlich alter Objektversionen und Kostenlimits kontoweit prüfen. Privaten Bucket und darauf beschränkten Schlüssel verwenden. verify_archive.py benötigt boto3, B2_ENDPOINT, B2_REGION, B2_KEY_ID und B2_APPLICATION_KEY. Aufruf: python verify_archive.py snapshot.sql --bucket BUCKET. Es sichert komprimiert und prüft SHA-256, Tabellenzahlen, SQLite-Integrität und Fremdschlüssel nach erneutem Download. Wiederholungen seriell ausführen.
+Use the existing private B2 bucket and a scoped key. Snapshot publication via `verify_archive.py` requires the shared reservation and exact source and quota receipts. See [guarded archive rollout](../../../docs/b2-guarded-archive-rollout.md) for the invocation and release conditions. Keep the existing backup path until the guarded replacement is verified. Existing archives retain their restore options.
 
 Produktivfreigabe offen: Konto und Kapazität beider Ziele, echter Backup-Restore, Import, Abgleich aller Zeilen und zwischenzeitlichen Änderungen, Fehler-/Latenzmessung und Rücksynchronisierung für den Rückweg. Schreibende und lesende Aufrufer der drei Pfade gemeinsam umstellen. Tatsächliche Writes pro voller Marktstunde und UTC-Tag sowie Zielreserven anschließend prüfen. Stilllegung der D1-Kopie erst nach bestätigter Abnahme.
 
@@ -64,12 +64,13 @@ Worker hält den Client nach dem Schreib-ACK bis zum Archivabschluss offen.
 Die Nutzerfreigabe für die produktive Umschaltung setzt die dokumentierten
 Kapazitäts-, Remote-Restore-, ACK-, Leser- und Inflight-Nachweise voraus.
 
-Ein unabhängiger B2-Readback erfolgt mit
-`python verify_archive.py --bucket BUCKET --restore-sha256 SHA256 --source-bytes BYTES`.
-Beide Werte stammen aus dem abgeschlossenen Quellmanifest. Der Aufruf benötigt
-ausschließlich das vorhandene B2-Objekt und Leserechte. Er prüft AES256,
-Originalgröße, SHA-256 und die Wiederherstellung aller sechs Tabellen in einer
-frischen lokalen Datenbank.
+Ein unabhängiger B2-Readback benötigt die Originalgröße und den SHA-256 aus
+dem abgeschlossenen Quellmanifest sowie die gepinnte B2-Version, die
+komprimierte Größe und den komprimierten SHA-256 aus der unabhängigen
+Quittung. Der abgesicherte Aufruf steht in der
+[Rollout-Anleitung](../../../docs/b2-guarded-archive-rollout.md).
+Der bestehende manuelle Aufruf ohne gemeinsames Ledger benötigt zusätzlich
+einen frischen `JOURNAL_FREE_RESERVE`-Beleg vor dem Providerabruf.
 
 Das vorhandene Ziel in bob-operations-staging trägt das Präfix bob_next_.
 Die ersten fünf Tabellen und ihre Fremdschlüssel wurden am 03.12. direkt am
